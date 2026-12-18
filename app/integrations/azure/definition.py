@@ -14,6 +14,7 @@ class AzureConfig(BaseModel):
     linked_platform_id: int
     tenant_id: str = ""
     subscriptions: list[UUID] = Field(default_factory=list)
+    all_subscriptions: bool = False
     management_groups: bool = True
     resources: bool = True
     rbac: bool = True

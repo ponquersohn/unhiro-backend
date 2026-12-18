@@ -132,7 +132,9 @@ class AzureRequest(BasePlatformRequest):
 
     @model_validator(mode="after")
     def selected_subscriptions(self):
-        if not self.config.subscriptions:
+        if self.config.all_subscriptions and self.config.subscriptions:
+            raise ValueError("Leave subscriptions empty when collecting all subscriptions")
+        if not self.config.all_subscriptions and not self.config.subscriptions:
             raise ValueError("Select subscriptions")
         return self
 

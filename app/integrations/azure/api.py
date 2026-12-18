@@ -80,7 +80,9 @@ def start(
             temporary.read(run.reference, binding)
         except ValueError:
             raise HTTPException(403, "Submit a replacement token") from None
-    if item.platform_type == "azure" and not probe and not item.config["subscriptions"]:
+    if item.platform_type == "azure" and not probe and not (
+        item.config.get("all_subscriptions") or item.config["subscriptions"]
+    ):
         raise HTTPException(400, "Select subscriptions first")
     if (
         run.resume

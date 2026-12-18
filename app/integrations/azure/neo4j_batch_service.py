@@ -145,104 +145,101 @@ def publish(graph, p, sub, dataset, scan, items):
         "now": datetime.now(UTC).isoformat(),
     }
 
-    def write(tx):
+    def write_chunks(session, query, entries):
+        for start in range(0, len(entries), 500):
+            chunk = entries[start : start + 500]
+            session.execute_write(
+                lambda tx: tx.run(query, rows=chunk, **args).consume()
+            )
+
+    def drain(session, query):
+        # Each iteration commits at most 500 changes. A failed write never
+        # starts reconciliation, so older snapshot rows remain available.
+        while session.execute_write(
+            lambda tx: tx.run(query, batch=500, **args).single()["count"]
+        ):
+            pass
+
+    with graph.get_session() as session:
         if dataset == "management-groups":
             links = [r for r in rows if r["arm_id"].startswith("/subscriptions/")]
-            tx.run(
-                """UNWIND $links AS link
-            MERGE (s:AzureObject {source_platform_id:$p,arm_id:link.arm_id})
-            SET s.parent=link.parent,s.hierarchy_scan=$scan""",
-                links=links,
-                **args,
-            ).consume()
-            tx.run(
-                """MATCH (s:AzureSubscription {source_platform_id:$p}) WHERE s.hierarchy_scan <> $scan REMOVE s.parent""",
-                **args,
-            ).consume()
+            write_chunks(
+                session,
+                """UNWIND $rows AS link
+                MERGE (s:AzureObject {source_platform_id:$p,arm_id:link.arm_id})
+                SET s.parent=link.parent,s.hierarchy_scan=$scan""",
+                links,
+            )
 
         entries = (
             [r for r in rows if not r["arm_id"].startswith("/subscriptions/")]
-            if dataset == "management-groups"
-            else rows
+            if dataset == "management-groups" else rows
         )
-        # A management-group assignment or definition can be returned by
-        # several subscriptions. Reconcile each observation independently.
         shared = dataset in (
-            "role-assignments",
-            "role-eligibilities",
-            "role-definitions",
-            "denies",
+            "role-assignments", "role-eligibilities", "role-definitions", "denies"
         )
         observation = ""
         if shared:
-            previous = tx.run(
-                f"""MATCH (s:AzureObject:AzureSubscription {{source_platform_id:$p,subscription:$sub}})
-                -[r:OBSERVED]->(old:{label})
-                {"WHERE NOT old:AzureRoleEligibility" if dataset == "role-assignments" else ""} DELETE r RETURN old.arm_id AS arm""",
-                **args,
-            ).value()
-
-            observation = """ WITH n MATCH (s:AzureObject:AzureSubscription {source_platform_id:$p,subscription:$sub})
-                CREATE (s)-[:OBSERVED]->(n)"""
-        for start in range(0, len(entries), 500):
-            tx.run(
-                f"""UNWIND $rows AS row
+            observation = """ WITH n
+                MATCH (s:AzureObject:AzureSubscription {source_platform_id:$p,subscription:$sub})
+                MERGE (s)-[r:OBSERVED]->(n) SET r.scan=$scan"""
+        write_chunks(
+            session,
+            f"""UNWIND $rows AS row
             MERGE (n:AzureObject {{source_platform_id:$p,arm_id:row.arm_id}})
             SET n:{label}, n += row,n.{stamp}=$scan,n.collected_at=$now{observation}""",
-                rows=entries[start : start + 500],
-                **args,
-            ).consume()
+            entries,
+        )
+        if dataset == "management-groups":
+            drain(session, """MATCH (s:AzureSubscription {source_platform_id:$p})
+                WHERE s.parent IS NOT NULL AND (s.hierarchy_scan IS NULL OR s.hierarchy_scan <> $scan)
+                WITH s LIMIT $batch REMOVE s.parent RETURN count(s) AS count""")
         if shared:
-            removed = set(previous).difference(row["arm_id"] for row in entries)
-            if removed:
-                tx.run(
-                    """UNWIND $removed AS arm MATCH (n:AzureObject {source_platform_id:$p,arm_id:arm})
-                WHERE NOT (:AzureSubscription)-[:OBSERVED]->(n) DETACH DELETE n""",
-                    removed=list(removed),
-                    **args,
-                ).consume()
-            return
+            eligibility = "AND NOT old:AzureRoleEligibility" if dataset == "role-assignments" else ""
+            drain(session, f"""MATCH (s:AzureObject:AzureSubscription {{source_platform_id:$p,subscription:$sub}})
+                -[r:OBSERVED]->(old:{label})
+                WHERE (r.scan IS NULL OR r.scan <> $scan) {eligibility}
+                WITH r LIMIT $batch DELETE r RETURN count(r) AS count""")
+            drain(session, f"""MATCH (n:AzureObject:{label} {{source_platform_id:$p}})
+                WHERE NOT (:AzureSubscription)-[:OBSERVED]->(n)
+                {"AND NOT n:AzureRoleEligibility" if dataset == "role-assignments" else ""}
+                WITH n LIMIT $batch DETACH DELETE n RETURN count(n) AS count""")
+            return len(rows)
         if dataset == "subscriptions":
-            return
+            return len(rows)
         action = "DETACH DELETE n"
         if dataset == "key-vaults":
             action = "REMOVE n:AzureKeyVault,n.vault,n.key_vaults_scan"
         if dataset == "resources":
             action = "REMOVE n.resources_scan SET n.incomplete=true"
-        tx.run(
-            f"""MATCH (n:AzureObject:{label} {{source_platform_id:$p,subscription:$sub}})
-        WHERE n.{stamp} <> $scan {action}""",
-            **args,
-        ).consume()
+        stale = (
+            f"n.{stamp} IS NOT NULL AND n.{stamp} <> $scan"
+            if dataset == "resources" else f"n.{stamp} IS NULL OR n.{stamp} <> $scan"
+        )
+        drain(session, f"""MATCH (n:AzureObject:{label} {{source_platform_id:$p,subscription:$sub}})
+            WHERE {stale}
+            WITH n LIMIT $batch {action} RETURN count(n) AS count""")
         if dataset == "resources":
-            tx.run(DROP_UNREFERENCED, **args).consume()
+            drain(session, DROP_UNREFERENCED.replace(
+                "DETACH DELETE n", "WITH n LIMIT $batch DETACH DELETE n RETURN count(n) AS count"
+            ))
         if dataset == "key-vaults":
             policies = []
             for row in rows:
-                for i, policy in enumerate(
-                    json.loads(row["vault"]).get("accessPolicies", [])
-                ):
-                    policies.append(
-                        {
-                            "arm_id": row["arm_id"] + "/policies/" + str(i),
-                            "parent": row["arm_id"],
-                            "principal": policy["objectId"].lower(),
-                            "detail": json.dumps(policy),
-                            "subscription": sub,
-                        }
-                    )
-            tx.run(
-                """MATCH (n:AzureAccessPolicy {source_platform_id:$p,subscription:$sub}) DETACH DELETE n""",
-                **args,
-            ).consume()
-            tx.run(
-                """UNWIND $rows AS row CREATE (n:AzureObject:AzureAccessPolicy {source_platform_id:$p}) SET n+=row""",
-                rows=policies,
-                **args,
-            ).consume()
-
-    with graph.get_session() as session:
-        session.execute_write(write)
+                for i, policy in enumerate(json.loads(row["vault"]).get("accessPolicies", [])):
+                    policies.append({
+                        "arm_id": row["arm_id"] + "/policies/" + str(i),
+                        "parent": row["arm_id"],
+                        "principal": policy["objectId"].lower(),
+                        "detail": json.dumps(policy),
+                        "subscription": sub,
+                    })
+            write_chunks(session, """UNWIND $rows AS row
+                MERGE (n:AzureObject:AzureAccessPolicy {source_platform_id:$p,arm_id:row.arm_id})
+                SET n+=row,n.policy_scan=$scan""", policies)
+            drain(session, """MATCH (n:AzureAccessPolicy {source_platform_id:$p,subscription:$sub})
+                WHERE n.policy_scan IS NULL OR n.policy_scan <> $scan
+                WITH n LIMIT $batch DETACH DELETE n RETURN count(n) AS count""")
     return len(rows)
 
 

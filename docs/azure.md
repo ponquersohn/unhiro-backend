@@ -13,7 +13,7 @@ az account get-access-token --resource-type arm --query accessToken -o tsv
 az account get-access-token --resource-type ms-graph --query accessToken -o tsv
 ```
 
-4. Test the connection. ARM discovery is restricted to the linked tenant. Select subscriptions and start collection. Graph testing checks organization read access. Temporary tokens expire after at most one hour in Redis and are consumed when the worker starts collection.
+4. Test the connection. ARM discovery is restricted to the linked tenant. Select subscriptions, or enable **Collect all enabled subscriptions** to resolve the tenant's current enabled subscriptions each time a poll starts. Graph testing checks organization read access. Temporary tokens expire after at most one hour in Redis and are consumed when the worker starts collection.
 5. Inspect Inventory → Microsoft Azure → Coverage for dataset status and last successful enumeration. For an interrupted ARM scan, submit a fresh token and choose Resume. Graph scans restart from the beginning. A successful response may still be security-trimmed by Azure. Treat counts as visible inventory. Authorization evidence describes permissions independently of network reachability.
 
 The collector uses management-plane requests and Resource Graph queries. It never requests vault contents. The synthetic tests run with `python -m pytest tests/test_azure.py`.
@@ -21,6 +21,8 @@ The collector uses management-plane requests and Resource Graph queries. It neve
 ## Interpreting large scans
 
 Coverage tracks each ARM dataset separately. An Available result means enumeration succeeded for the visible objects. The inventory counts distinct Azure IDs, so adding subscription-level observations can count shared assignments more than once. The overview caches totals for up to 20 seconds.
+
+Large datasets are written to Neo4j in bounded transactions. If a dataset write fails, its coverage is Partial and the poll continues with other datasets and subscriptions; the execution details record a sanitized Neo4j error. In all-subscriptions mode, subscriptions that are no longer enabled or visible are marked Unavailable.
 
 Role definitions are stored once per tenant, keyed `/providers/microsoft.authorization/roledefinitions/<guid>`. ARM lists every definition under each subscription's path, but a definition is one tenant object: built-in roles cannot be edited, and a custom role edit applies everywhere (`assignableScopes` in its detail says where it can be used). Each subscription that lists a definition has an `OBSERVED` edge to it, which the subscription filter uses; assignments link with `GRANTS_ROLE`. Graphs collected before this change held one copy per subscription (127k nodes for 1.3k roles). The next Azure poll converges on its own, or run `python -m scripts.dedupe_azure_role_definitions --apply` (dry run without `--apply`).
 
