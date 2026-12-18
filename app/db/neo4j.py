@@ -164,7 +164,7 @@ class Neo4jConnection:
             parameters: Query parameters
         """
         with self.get_session() as session:
-            session.run(query, parameters or {})
+            session.run(query, parameters or {}).consume()
 
     def verify_connectivity(self) -> bool:
         """

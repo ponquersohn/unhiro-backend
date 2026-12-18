@@ -27,6 +27,139 @@ def test_azure_request_requires_subscriptions():
         AzureRequest.model_validate(request)
     request["config"]["subscriptions"] = ["00000000-0000-0000-0000-000000000001"]
     assert len(AzureRequest.model_validate(request).config.subscriptions) == 1
+    request["config"]["subscriptions"] = []
+    request["config"]["all_subscriptions"] = True
+    assert AzureRequest.model_validate(request).config.all_subscriptions
+    request["config"]["subscriptions"] = ["00000000-0000-0000-0000-000000000001"]
+    with pytest.raises(ValidationError, match="Leave subscriptions empty"):
+        AzureRequest.model_validate(request)
+
+
+def test_publish_resources_uses_separate_bounded_transactions():
+    from contextlib import nullcontext
+
+    from app.integrations.azure.neo4j_batch_service import publish
+
+    calls = []
+    tx = Mock()
+
+    def run(query, **params):
+        calls.append((query, params))
+        result = Mock()
+        result.single.return_value = {"count": 0}
+        return result
+
+    tx.run.side_effect = run
+    session = Mock()
+    session.execute_write.side_effect = lambda callback: callback(tx)
+    graph = Mock()
+    graph.get_session.return_value = nullcontext(session)
+    items = [
+        {"id": f"/subscriptions/s/resourceGroups/r/providers/Example/items/{i}"}
+        for i in range(1201)
+    ]
+    assert publish(graph, 1, "s", "resources", "scan", items) == 1201
+    chunks = [params["rows"] for query, params in calls if "UNWIND $rows AS row" in query]
+    assert [len(chunk) for chunk in chunks] == [500, 500, 201]
+    assert session.execute_write.call_count == 5  # three writes, two cleanup checks
+
+
+def test_partial_neo4j_dataset_does_not_stop_next_dataset(monkeypatch):
+    from neo4j.exceptions import TransientError
+
+    from app.integrations.azure.tasks import full_poll as poll
+    from app.models.db import Platform, TaskExecution
+
+    records = {}
+    execution = TaskExecution(id=42, details={})
+    db = Mock()
+    db.get.side_effect = lambda table, key: (
+        SimpleNamespace(config={"sync_users_and_groups": False})
+        if table is Platform else execution if table is TaskExecution else records.get(key)
+    )
+    db.add.side_effect = lambda record: records.update(
+        {(record.platform_id, record.subscription, record.dataset): record}
+    )
+    graph = Mock()
+    monkeypatch.setattr(poll, "get_neo4j", lambda: graph)
+    monkeypatch.setattr(poll, "correlate", Mock())
+    from app.integrations.azure.services import role_grants
+    monkeypatch.setattr(role_grants, "classify", Mock())
+    written = []
+
+    def publish_dataset(graph, p, sub, dataset, scan, items):
+        written.append(dataset)
+        if dataset == "resources":
+            raise TransientError("dbms.memory.transaction.total.max threshold reached")
+        return len(items)
+
+    monkeypatch.setattr(poll, "publish", publish_dataset)
+    arm = Mock()
+    arm.pages.return_value = [{"subscriptionId": "s", "tenantId": "t", "state": "Enabled"}]
+    arm.collect.return_value = []
+    task = Mock()
+    task.request.id = "job"
+    task.execution = SimpleNamespace(id=42)
+    cfg = {
+        "tenant_id": "t", "subscriptions": ["s"], "linked_platform_id": 2,
+        "management_groups": False, "resources": True, "rbac": False,
+        "key_vaults": False, "groups": False, "managed_identities": False,
+        "automatic_risk": False,
+    }
+    report = poll.FullAzurePollTask.scan(task, db, 1, cfg, arm, False, None)
+    assert report["subscriptions"]["s"]["datasets"]["resources"] == "Partial"
+    assert report["subscriptions"]["s"]["datasets"]["resource-groups"] == "Available"
+    assert report["dataset_errors"]["s"]["resources"] == "Neo4j transaction memory limit exceeded"
+    assert execution.details["dataset_errors"]["s"]["resources"] == "Neo4j transaction memory limit exceeded"
+    assert records[1, "s", "resources"].state == "Partial"
+    assert "resource-groups" in written
+
+
+def test_all_subscriptions_resolves_enabled_and_reconciles_old_coverage(monkeypatch):
+    from app.integrations.azure.tasks import full_poll as poll
+    from app.models.db import Platform
+
+    records = {}
+    db = Mock()
+    db.get.side_effect = lambda table, key: (
+        SimpleNamespace(config={"sync_users_and_groups": False})
+        if table is Platform else records.get(key)
+    )
+    db.add.side_effect = lambda record: records.update(
+        {(record.platform_id, record.subscription, record.dataset): record}
+    )
+    graph = Mock()
+    monkeypatch.setattr(poll, "get_neo4j", lambda: graph)
+    monkeypatch.setattr(poll, "correlate", Mock())
+    from app.integrations.azure.services import role_grants
+    monkeypatch.setattr(role_grants, "classify", Mock())
+    monkeypatch.setattr(poll, "publish", Mock(return_value=1))
+    arm = Mock()
+    arm.pages.return_value = [
+        {"subscriptionId": "enabled", "tenantId": "t", "state": "Enabled"},
+        {"subscriptionId": "disabled", "tenantId": "t", "state": "Disabled"},
+        {"subscriptionId": "other", "tenantId": "other", "state": "Enabled"},
+    ]
+    task = Mock()
+    task.request.id = "job"
+    task.execution = None
+    cfg = {
+        "tenant_id": "t", "subscriptions": [], "all_subscriptions": True,
+        "linked_platform_id": 2, "management_groups": False,
+        "resources": False, "rbac": False, "key_vaults": False,
+        "groups": False, "managed_identities": False, "automatic_risk": False,
+    }
+    report = poll.FullAzurePollTask.scan(task, db, 1, cfg, arm, False, None)
+    assert list(report["subscriptions"]) == ["enabled"]
+    assert "disabled" not in records
+    assert any(
+        call.args[0] == {"state": "Unavailable", "scan": report["scan"]}
+        for call in db.query.return_value.filter.return_value.update.call_args_list
+    )
+    assert any(
+        call.args[1] == {"p": 1, "selected": ["enabled"]}
+        for call in graph.execute_write.call_args_list
+    )
 
 
 @pytest.mark.parametrize("message", ["Select subscriptions", "No matching subscriptions"])

@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 
 import httpx
+from neo4j.exceptions import Neo4jError
 
 from app.db.neo4j import get_neo4j
 from app.db.postgres import SessionLocal
@@ -100,20 +101,23 @@ class FullAzurePollTask(PlatformTask):
         tenant = cfg["tenant_id"]
         scan = resume or str(uuid.uuid4())
         selected = cfg["subscriptions"]
+        all_subscriptions = cfg.get("all_subscriptions", False)
         self.update_progress(
             self.request.id, "discovery", 2, "Checking subscriptions and tenant"
         )
         if not probe:
-            if not selected:
+            if not selected and not all_subscriptions:
                 raise AzurePollValidationError("Select subscriptions")
             graph.execute_write(
-                "MATCH (n:AzureObject {source_platform_id:$p}) SET n.coverage='Stale',n.authorization_complete=false",
+                """MATCH (n:AzureObject {source_platform_id:$p})
+                CALL { WITH n SET n.coverage='Stale',n.authorization_complete=false }
+                IN TRANSACTIONS OF 500 ROWS""",
                 {"p": p},
             )
         found = {
             s["subscriptionId"].lower(): s
             for s in arm.pages("/subscriptions?api-version=2022-12-01")
-            if s.get("tenantId", "").lower() == tenant
+            if s.get("tenantId", "").lower() == tenant.lower()
         }
         if not found:
             if not probe:
@@ -122,11 +126,34 @@ class FullAzurePollTask(PlatformTask):
                 )
                 db.commit()
             raise AzurePollValidationError("No matching subscriptions")
+        if all_subscriptions:
+            selected = [
+                sub for sub, item in found.items()
+                if item.get("state", "").lower() == "enabled"
+            ]
+            if not probe:
+                db.query(Coverage).filter(
+                    Coverage.platform_id == p,
+                    Coverage.subscription != "tenant",
+                    ~Coverage.subscription.in_(selected),
+                ).update({"state": "Unavailable", "scan": scan}, synchronize_session=False)
+                db.commit()
+                graph.execute_write(
+                    """MATCH (n:AzureObject {source_platform_id:$p})
+                    WHERE n.subscription IS NOT NULL AND n.subscription <> 'tenant'
+                    AND NOT n.subscription IN $selected
+                    CALL { WITH n SET n.coverage='Unavailable',n.authorization_complete=false }
+                    IN TRANSACTIONS OF 500 ROWS""",
+                    {"p": p, "selected": selected},
+                )
+            if not selected:
+                raise AzurePollValidationError("No enabled subscriptions")
         report = {}
         # Seconds per dataset spent waiting on ARM (beyond the prefetch
         # overlap) vs writing Neo4j, so the next bottleneck is visible from
         # the execution record.
         timing = {}
+        dataset_errors = {}
 
         def save_timing():
             current = getattr(self, "execution", None)
@@ -140,6 +167,7 @@ class FullAzurePollTask(PlatformTask):
                 "dataset_seconds": {
                     k: {n: round(v, 1) for n, v in t.items()} for k, t in timing.items()
                 },
+                "dataset_errors": dataset_errors,
             }
             db.commit()
 
@@ -174,6 +202,16 @@ class FullAzurePollTask(PlatformTask):
                 raise
             except httpx.HTTPStatusError as exc:
                 state = "Unavailable" if exc.response.status_code == 403 else "Partial"
+            except Neo4jError as exc:
+                state = "Partial"
+                message = str(exc).lower()
+                dataset_errors.setdefault(sub, {})[dataset] = (
+                    "Neo4j transaction memory limit exceeded"
+                    if "dbms.memory.transaction.total.max" in message
+                    or "transaction memory limit" in message
+                    or "memorypooloutofmemoryerror" in getattr(exc, "code", "").lower()
+                    else "Neo4j write failed"
+                )
             except (httpx.HTTPError, Incomplete, KeyError, ValueError, TypeError):
                 state = "Partial"
             if not probe:
@@ -186,7 +224,7 @@ class FullAzurePollTask(PlatformTask):
             hierarchy = stage(
                 "tenant", "management-groups", lambda: arm.hierarchy(selected, probe)
             )
-        targets = list(found) if probe else selected
+        targets = selected if all_subscriptions or not probe else list(found)
         # Overlap slow ARM pages with Neo4j writes without queuing a whole tenant.
         flags = {
             "resources": "resources",
@@ -295,8 +333,10 @@ class FullAzurePollTask(PlatformTask):
                 )
                 graph.execute_write(
                     """MATCH (n:AzureObject {source_platform_id:$p,subscription:$sub})
-                SET n.coverage=$coverage,n.authorization_complete=$auth AND (NOT n:AzureKeyVault OR $vault),
-                n.vault_current=$vault""",
+                CALL { WITH n
+                    SET n.coverage=$coverage,n.authorization_complete=$auth AND (NOT n:AzureKeyVault OR $vault),
+                    n.vault_current=$vault }
+                IN TRANSACTIONS OF 500 ROWS""",
                     {
                         "p": p,
                         "sub": sub,
@@ -333,6 +373,7 @@ class FullAzurePollTask(PlatformTask):
             "subscriptions": report,
             "discovered": len(found),
             "hierarchy": hierarchy,
+            "dataset_errors": dataset_errors,
             "scan": scan,
             "evaluate": not probe and cfg["automatic_risk"],
         }
