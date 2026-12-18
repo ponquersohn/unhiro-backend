@@ -5,7 +5,7 @@ from app.models.db.base_model import Auditable
 from app.models.db.table_names import (TABLE_CREDENTIALS, TABLE_PLATFORMS,
                                        TABLE_TASKS)
 from sqlalchemy import (JSON, Boolean, Column, DateTime, ForeignKey, Index, Integer,
-                        String)
+                        String, text)
 from sqlalchemy.orm import relationship
 
 
@@ -34,7 +34,7 @@ class Task(Base, Auditable):
     # Schedule (cron or interval, nullable if task doesn't support scheduling)
     schedule = Column(String(100), nullable=True)
     next_run_at = Column(DateTime(timezone=True), nullable=True)
-    desired_running = Column(Boolean, nullable=False, default=False)
+    desired_running = Column(Boolean, nullable=False, default=False, server_default=text("false"))
     lease_owner = Column(String(255), nullable=True)
     lease_expires_at = Column(DateTime(timezone=True), nullable=True)
     # Example: '0 */6 * * *' (every 6 hours)

@@ -1,5 +1,6 @@
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS next_run_at timestamptz;
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS desired_running boolean NOT NULL DEFAULT false;
+ALTER TABLE tasks ALTER COLUMN desired_running SET DEFAULT false;
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS lease_owner varchar(255);
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS lease_expires_at timestamptz;
 ALTER TABLE task_executions ADD COLUMN IF NOT EXISTS scheduled_for timestamptz;
