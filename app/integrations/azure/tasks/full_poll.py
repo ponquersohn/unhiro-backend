@@ -17,6 +17,10 @@ from ..neo4j_batch_service import correlate, publish
 from ..services.arm_collector import DATASETS, Arm, Expired, Incomplete
 
 
+class AzurePollValidationError(ValueError):
+    """An operator-facing Azure poll configuration error."""
+
+
 class FullAzurePollTask(PlatformTask):
     name = "app.integrations.azure.tasks.full_poll.FullAzurePollTask"
     label = "Azure inventory and access"
@@ -70,17 +74,19 @@ class FullAzurePollTask(PlatformTask):
             )
             try:
                 if not lock.acquire():
-                    raise ValueError("An Azure poll is already running")
+                    raise AzurePollValidationError("An Azure poll is already running")
                 return self.scan(db, platform_id, cfg, arm, probe, resume)
             except Expired:
                 raise ValueError("Submit a replacement Microsoft token") from None
-            except Exception:  # noqa: BLE001 - never emit SDK error bodies in task results
+            except Exception as exc:  # noqa: BLE001 - never emit SDK error bodies in task results
                 db.rollback()
                 if lock.owned() and not probe:
                     db.query(Coverage).filter_by(
                         platform_id=platform_id, state="Running"
                     ).update({"state": "Partial"})
                     db.commit()
+                if isinstance(exc, AzurePollValidationError):
+                    raise
                 raise RuntimeError(
                     "Azure collection interrupted. Check credentials, selection and coverage."
                 ) from None
@@ -99,7 +105,7 @@ class FullAzurePollTask(PlatformTask):
         )
         if not probe:
             if not selected:
-                raise ValueError("Select subscriptions")
+                raise AzurePollValidationError("Select subscriptions")
             graph.execute_write(
                 "MATCH (n:AzureObject {source_platform_id:$p}) SET n.coverage='Stale',n.authorization_complete=false",
                 {"p": p},
@@ -115,7 +121,7 @@ class FullAzurePollTask(PlatformTask):
                     {"state": "Unavailable", "scan": scan}
                 )
                 db.commit()
-            raise ValueError("No matching subscriptions")
+            raise AzurePollValidationError("No matching subscriptions")
         report = {}
         # Seconds per dataset spent waiting on ARM (beyond the prefetch
         # overlap) vs writing Neo4j, so the next bottleneck is visible from

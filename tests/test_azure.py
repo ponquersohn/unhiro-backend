@@ -14,6 +14,84 @@ from app.integrations.azure.services.arm_collector import Arm, Expired, Incomple
 from app.services.microsoft import provider
 
 
+def test_azure_request_requires_subscriptions():
+    from pydantic import ValidationError
+
+    from app.api.schemas.platforms import AzureRequest
+
+    request = {
+        "display_name": "Example Azure",
+        "config": {"linked_platform_id": 1, "tenant_id": "example-tenant", "subscriptions": []},
+    }
+    with pytest.raises(ValidationError, match="Select subscriptions"):
+        AzureRequest.model_validate(request)
+    request["config"]["subscriptions"] = ["00000000-0000-0000-0000-000000000001"]
+    assert len(AzureRequest.model_validate(request).config.subscriptions) == 1
+
+
+@pytest.mark.parametrize("message", ["Select subscriptions", "No matching subscriptions"])
+def test_azure_poll_preserves_validation_error(monkeypatch, message):
+    from app.integrations.azure.tasks import full_poll as poll
+
+    db = Mock()
+    db.get.return_value = SimpleNamespace(
+        enabled=True,
+        platform_type="azure",
+        config={"linked_platform_id": 2, "tenant_id": "example-tenant"},
+    )
+    session = Mock()
+    session.__enter__ = Mock(return_value=db)
+    session.__exit__ = Mock(return_value=False)
+    lock = Mock()
+    lock.acquire.return_value = True
+    lock.owned.return_value = True
+    redis = Mock()
+    redis.lock.return_value = lock
+    monkeypatch.setattr(poll, "SessionLocal", lambda: session)
+    monkeypatch.setattr(poll, "linked_tenant", lambda *args: "example-tenant")
+    monkeypatch.setattr(poll, "assigned", lambda *args: None)
+    monkeypatch.setattr(poll, "provider", lambda *args: None)
+    monkeypatch.setattr(poll.temporary, "cache", lambda: redis)
+    monkeypatch.setattr(poll, "Arm", lambda *args: Mock())
+    monkeypatch.setattr(poll.FullAzurePollTask, "request", SimpleNamespace(id="job"))
+    task = poll.FullAzurePollTask()
+    task.scan = Mock(side_effect=poll.AzurePollValidationError(message))
+    with pytest.raises(poll.AzurePollValidationError, match=message):
+        task.run(1)
+    lock.release.assert_called_once()
+
+
+def test_azure_poll_masks_unexpected_error(monkeypatch):
+    from app.integrations.azure.tasks import full_poll as poll
+
+    db = Mock()
+    db.get.return_value = SimpleNamespace(
+        enabled=True,
+        platform_type="azure",
+        config={"linked_platform_id": 2, "tenant_id": "example-tenant"},
+    )
+    session = Mock()
+    session.__enter__ = Mock(return_value=db)
+    session.__exit__ = Mock(return_value=False)
+    lock = Mock()
+    lock.acquire.return_value = True
+    lock.owned.return_value = True
+    redis = Mock()
+    redis.lock.return_value = lock
+    monkeypatch.setattr(poll, "SessionLocal", lambda: session)
+    monkeypatch.setattr(poll, "linked_tenant", lambda *args: "example-tenant")
+    monkeypatch.setattr(poll, "assigned", lambda *args: None)
+    monkeypatch.setattr(poll, "provider", lambda *args: None)
+    monkeypatch.setattr(poll.temporary, "cache", lambda: redis)
+    monkeypatch.setattr(poll, "Arm", lambda *args: Mock())
+    monkeypatch.setattr(poll.FullAzurePollTask, "request", SimpleNamespace(id="job"))
+    task = poll.FullAzurePollTask()
+    task.scan = Mock(side_effect=ValueError("sensitive SDK content"))
+    with pytest.raises(RuntimeError, match="Azure collection interrupted") as exc:
+        task.run(1)
+    assert "sensitive SDK content" not in str(exc.value)
+
+
 @pytest.mark.parametrize(
     "kind,implementation",
     [

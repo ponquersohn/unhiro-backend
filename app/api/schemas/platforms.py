@@ -10,7 +10,7 @@ from typing import Literal, Optional, Union, get_args
 
 from app.integrations.entraid.definition import EntraIDPlatform
 from app.integrations.system.definition import SystemPlatform
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 # =============================================================================
 # Response Schemas (for API responses - existing platform definitions)
@@ -129,6 +129,12 @@ class SystemPlatformRequest(BasePlatformRequest):
 class AzureRequest(BasePlatformRequest):
     platform_type: Literal["azure"] = "azure"
     config: AzureConfig
+
+    @model_validator(mode="after")
+    def selected_subscriptions(self):
+        if not self.config.subscriptions:
+            raise ValueError("Select subscriptions")
+        return self
 
 
 class CyeraRequest(BasePlatformRequest):
