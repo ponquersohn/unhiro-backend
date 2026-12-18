@@ -27,16 +27,14 @@ def run_migrations(db: Session) -> None:
     """
     migrations_dir = Path(__file__).parent / "migrations"
 
-    if not migrations_dir.exists():
-        logger.warning(f"Migrations directory not found: {migrations_dir}")
-        return
+    if not migrations_dir.is_dir():
+        raise RuntimeError(f"Migrations directory not found: {migrations_dir}")
 
     # Get all .sql files and sort them by name
     migration_files = sorted([f for f in migrations_dir.glob("*.sql")])
 
     if not migration_files:
-        logger.info("No migration files found")
-        return
+        raise RuntimeError(f"No migration files found in: {migrations_dir}")
 
     logger.info(f"Found {len(migration_files)} migration file(s)")
 
