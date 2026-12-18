@@ -1,4 +1,5 @@
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -17,3 +18,16 @@ def test_missing_or_empty_migrations_fail(monkeypatch, tmp_path):
 def test_source_migrations_are_present():
     directory = Path(migrations.__file__).parent / "migrations"
     assert len(list(directory.glob("*.sql"))) == 10
+
+
+def test_migration_statement_failure_stops_setup(monkeypatch, tmp_path):
+    directory = tmp_path / "migrations"
+    directory.mkdir()
+    (directory / "001_broken.sql").write_text("SELECT missing_table FROM nowhere;")
+    monkeypatch.setattr(migrations, "__file__", str(tmp_path / "migrations.py"))
+    db = Mock()
+    db.execute.side_effect = RuntimeError("SQL statement failed")
+    with pytest.raises(RuntimeError, match="SQL statement failed"):
+        migrations.run_migrations(db)
+    db.rollback.assert_called_once()
+    db.commit.assert_not_called()

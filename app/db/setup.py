@@ -27,14 +27,11 @@ def setup_db() -> None:
     for name in MODEL_MODULES:
         importlib.import_module(f"app.models.db.{name}")
 
-    # The audit table is needed by existing SQL migrations before create_all.
-    from app.models.db.audit import AuditLog
-
-    AuditLog.__table__.create(engine, checkfirst=True)
+    # SQL migrations insert into the platform and task tables. Create all
+    # mapped tables first so a new database can apply those seed statements.
+    Base.metadata.create_all(bind=engine)
     with SessionLocal() as db:
         run_migrations(db)
-
-    Base.metadata.create_all(bind=engine)
 
     with SessionLocal() as db:
         try:

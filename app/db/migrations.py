@@ -54,11 +54,7 @@ def run_migrations(db: Session) -> None:
             ]
 
             for statement in statements:
-                try:
-                    db.execute(text(statement))
-                except Exception as e:
-                    # Log but continue - some statements might fail if already applied
-                    logger.debug(f"  Statement execution note: {e}")
+                db.execute(text(statement))
 
             db.commit()
             logger.info(f"✓ Successfully applied: {migration_file.name}")
