@@ -1,0 +1,226 @@
+{
+ "app_role_assignments": {
+  "66666666-6666-6666-6666-666666666666": [
+   {
+    "app_role_id": "df021288-bdef-4463-88db-98f22de89214",
+    "assignment_id": "ara-1",
+    "principal_id": "66666666-6666-6666-6666-666666666666",
+    "resource_display_name": "Microsoft Graph",
+    "resource_id": "dddddddd-0000-0000-0000-000000000001"
+   }
+  ]
+ },
+ "applications": [
+  {
+   "app_id": "aaaaaaaa-0000-0000-0000-000000000001",
+   "created_datetime": "2024-03-05T14:55:33.765123+00:00",
+   "description": "",
+   "display_name": "Payroll Sync",
+   "id": "11111111-1111-1111-1111-111111111111",
+   "key_credentials": [
+    {
+     "custom_key_identifier": "QUJDREVGMTIzNDU2",
+     "display_name": "CN=payroll",
+     "end_datetime": "2026-01-01T00:00:00.500000+00:00",
+     "key_id": "22222222-2222-2222-2222-222222222222",
+     "start_datetime": "2025-01-01T00:00:00+00:00"
+    }
+   ],
+   "password_credentials": [
+    {
+     "display_name": "",
+     "end_datetime": "2027-12-14T18:30:00+00:00",
+     "hint": "zNh",
+     "key_id": "33333333-3333-3333-3333-333333333333",
+     "start_datetime": "2026-12-14T18:30:12.731065+00:00"
+    },
+    {
+     "display_name": "rotation",
+     "end_datetime": "2299-12-31T00:00:00+00:00",
+     "hint": "",
+     "key_id": "44444444-4444-4444-4444-444444444444",
+     "start_datetime": "2026-12-13T18:30:01+00:00"
+    }
+   ],
+   "publisher_domain": "example.test",
+   "required_resource_access": [
+    {
+     "resource_access": [
+      {
+       "id": "df021288-bdef-4463-88db-98f22de89214",
+       "type": "Role"
+      },
+      {
+       "id": "e1fe6dd8-ba31-4d61-89e7-88639da4683d",
+       "type": "Scope"
+      }
+     ],
+     "resource_app_id": "00000003-0000-0000-c000-000000000000"
+    },
+    {
+     "resource_access": [],
+     "resource_app_id": "fc780465-2017-40d4-a0c5-307022471b92"
+    }
+   ],
+   "sign_in_audience": "AzureADMyOrg",
+   "spa_redirect_uris": [],
+   "web_redirect_uris": [
+    "https://payroll.example.test/auth"
+   ]
+  },
+  {
+   "app_id": "aaaaaaaa-0000-0000-0000-000000000002",
+   "created_datetime": null,
+   "description": "x",
+   "display_name": "Bare",
+   "id": "55555555-5555-5555-5555-555555555555",
+   "key_credentials": [],
+   "password_credentials": [],
+   "publisher_domain": null,
+   "required_resource_access": [],
+   "sign_in_audience": "AzureADMultipleOrgs",
+   "spa_redirect_uris": [],
+   "web_redirect_uris": []
+  }
+ ],
+ "delegated_grants": [
+  {
+   "client_id": "66666666-6666-6666-6666-666666666666",
+   "consent_type": "AllPrincipals",
+   "id": "grant-1",
+   "principal_id": null,
+   "resource_id": "dddddddd-0000-0000-0000-000000000001",
+   "scopes": [
+    "User.Read",
+    "Mail.Read"
+   ]
+  },
+  {
+   "client_id": "66666666-6666-6666-6666-666666666666",
+   "consent_type": "Principal",
+   "id": "grant-2",
+   "principal_id": "88888888-8888-8888-8888-888888888888",
+   "resource_id": "dddddddd-0000-0000-0000-000000000001",
+   "scopes": []
+  }
+ ],
+ "groups": [
+  [
+   "page",
+   {
+    "groups": [
+     {
+      "display_name": "Ops",
+      "id": "bbbbbbbb-0000-0000-0000-000000000001",
+      "mail": "",
+      "mail_enabled": false,
+      "security_enabled": true
+     },
+     {
+      "display_name": "Nested",
+      "id": "bbbbbbbb-0000-0000-0000-000000000002",
+      "mail": "nested@example.test",
+      "mail_enabled": true,
+      "security_enabled": false
+     }
+    ],
+    "membership_edges": [
+     {
+      "group_id": "bbbbbbbb-0000-0000-0000-000000000001",
+      "member_id": "88888888-8888-8888-8888-888888888888",
+      "member_type": "user"
+     },
+     {
+      "group_id": "bbbbbbbb-0000-0000-0000-000000000001",
+      "member_id": "bbbbbbbb-0000-0000-0000-000000000002",
+      "member_type": "group"
+     },
+     {
+      "group_id": "bbbbbbbb-0000-0000-0000-000000000001",
+      "member_id": "66666666-6666-6666-6666-666666666666",
+      "member_type": "service_principal"
+     },
+     {
+      "group_id": "bbbbbbbb-0000-0000-0000-000000000001",
+      "member_id": "cccccccc-0000-0000-0000-000000000001",
+      "member_type": "user"
+     }
+    ]
+   }
+  ]
+ ],
+ "owners": [
+  {
+   "@odata.type": "#microsoft.graph.user",
+   "display_name": "Ada",
+   "id": "88888888-8888-8888-8888-888888888888",
+   "mail": "ada@example.test",
+   "user_principal_name": "ada@example.test",
+   "user_type": "Member"
+  },
+  {
+   "@odata.type": "#microsoft.graph.group",
+   "display_name": "Ops",
+   "id": "bbbbbbbb-0000-0000-0000-000000000001",
+   "mail": null,
+   "mail_enabled": false,
+   "security_enabled": true
+  },
+  {
+   "@odata.type": "#microsoft.graph.servicePrincipal",
+   "display_name": "Payroll Sync",
+   "id": "66666666-6666-6666-6666-666666666666"
+  }
+ ],
+ "service_principals": {
+  "66666666-6666-6666-6666-666666666666": {
+   "account_enabled": true,
+   "app_id": "aaaaaaaa-0000-0000-0000-000000000001",
+   "app_owner_organization_id": "42cc3295-0000-0000-0000-000000000000",
+   "app_role_assignment_required": false,
+   "display_name": "Payroll Sync",
+   "id": "66666666-6666-6666-6666-666666666666",
+   "service_principal_type": "Application"
+  },
+  "77777777-7777-7777-7777-777777777777": {
+   "account_enabled": false,
+   "app_id": "aaaaaaaa-0000-0000-0000-000000000003",
+   "app_owner_organization_id": null,
+   "app_role_assignment_required": null,
+   "display_name": "mi-runner",
+   "id": "77777777-7777-7777-7777-777777777777",
+   "service_principal_type": "ManagedIdentity"
+  }
+ },
+ "users": [
+  [
+   "page",
+   [
+    {
+     "display_name": "Ada",
+     "external_user_state": null,
+     "id": "88888888-8888-8888-8888-888888888888",
+     "mail": "ada@example.test",
+     "user_principal_name": "ada@example.test",
+     "user_type": "Member"
+    },
+    {
+     "display_name": "Guest",
+     "external_user_state": "PendingAcceptance",
+     "id": "99999999-9999-9999-9999-999999999999",
+     "mail": "",
+     "user_principal_name": "guest#EXT#@example.test",
+     "user_type": "Guest"
+    },
+    {
+     "display_name": null,
+     "external_user_state": null,
+     "id": "aaaaaaaa-9999-9999-9999-999999999999",
+     "mail": "",
+     "user_principal_name": "svc@example.test",
+     "user_type": "Member"
+    }
+   ]
+  ]
+ ]
+}

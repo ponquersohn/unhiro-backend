@@ -1,0 +1,76 @@
+from typing import Optional
+
+from pydantic_settings import BaseSettings
+
+
+class Settings(BaseSettings):
+    """Application settings loaded from environment variables."""
+
+    # Application
+    APP_NAME: str = "Unhiro"
+    APP_VERSION: str = "0.1.0"
+    DEBUG: bool = False
+    APP_ENVIRONMENT: str = "production"
+    AUTH_MODE: str = "protected"
+    UNHIRO_ADMIN_PASSWORD: Optional[str] = None
+    UNHIRO_ADMIN_PASSWORD_FILE: Optional[str] = None
+    UNHIRO_AUTH_ENTRA_TENANT_ID: str = ""
+    UNHIRO_AUTH_ENTRA_CLIENT_ID: str = ""
+    UNHIRO_AUTH_ENTRA_CLIENT_SECRET: str = ""
+    ENTRA_CLI_ID: str = ""
+    ENTRA_ROLES: dict[str,list[str]] = {"Unhiro.Admin":["admin"],"Unhiro.Reader":["readonly"]}
+    PUBLIC_ORIGIN: str = "https://localhost"
+    # Return full exception text from query endpoints (Workbench, rule test).
+    # Off: Neo4j client errors show code + first line; anything else a request id.
+    UNHIRO_DETAILED_ERRORS: bool = False
+
+    # Azure/EntraID
+    AZURE_TENANT_ID: Optional[str] = None
+    AZURE_CLIENT_ID: Optional[str] = None
+    AZURE_CLIENT_SECRET: Optional[str] = None
+
+    # Postgres
+    POSTGRES_HOST: str = "postgres"
+    POSTGRES_PORT: int = 5432
+    POSTGRES_USER: str = "unhiro_user"
+    POSTGRES_PASSWORD: str = "unhiro_password"
+    POSTGRES_DB: str = "unhiro_db"
+
+    # Neo4j
+    NEO4J_URI: str = "bolt://neo4j:7687"
+    NEO4J_USER: str = "neo4j"
+    NEO4J_PASSWORD: str = "neo4j_password"
+    NEO4J_DATABASE: str = "neo4j"
+
+    # Redis
+    REDIS_URL: str = "redis://redis:6379/0"
+
+    # Encryption
+    ENCRYPTION_KEY: Optional[str] = None  # For encrypting platform credentials
+
+    # API
+    API_PREFIX: str = "/api/v1"
+
+    # Scan Configuration
+    SCAN_MAX_CONCURRENT_APPS: int = 10  # Max parallel app processing
+    SCAN_MAX_CONCURRENT_REQUESTS: int = 5  # Max parallel API requests
+    SCAN_PAGE_SIZE: int = 999  # Microsoft Graph max page size
+
+    # Platform feature flags
+    SHOW_SYSTEM_DATA: bool = True
+
+    @property
+    def postgres_url(self) -> str:
+        """Get Postgres connection URL."""
+        return (
+            f"postgresql://{self.POSTGRES_USER}:{self.POSTGRES_PASSWORD}"
+            f"@{self.POSTGRES_HOST}:{self.POSTGRES_PORT}/{self.POSTGRES_DB}"
+        )
+
+    class Config:
+        env_file = ".env"
+        case_sensitive = True
+        extra = "ignore"  # Ignore extra environment variables
+
+
+settings = Settings()

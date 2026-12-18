@@ -1,0 +1,367 @@
+"""Platform-scoped ARM evidence. Publish only complete enumerations."""
+
+import json
+from datetime import UTC, datetime
+from hashlib import sha256
+
+LABELS = {
+    "management-groups": "AzureManagementGroup",
+    "subscriptions": "AzureSubscription",
+    "resource-groups": "AzureResourceGroup",
+    "resources": "AzureResource",
+    "key-vaults": "AzureResource:AzureKeyVault",
+    "role-definitions": "AzureRoleDefinition",
+    "role-assignments": "AzureRoleAssignment",
+    # An assignment like any other (same links and reads), marked `eligible`.
+    "role-eligibilities": "AzureRoleAssignment:AzureRoleEligibility",
+    "denies": "AzureDenyAssignment",
+    "policies": "AzureAccessPolicy",
+}
+FIELDS = {
+    "role-definitions": "roleName description permissions assignableScopes",
+    "role-assignments": "principalId principalType roleDefinitionId scope condition conditionVersion",
+    "role-eligibilities": "principalId principalType roleDefinitionId scope condition conditionVersion endDateTime",
+    "denies": "permissions principals excludePrincipals scope doNotApplyToChildScopes",
+    "key-vaults": "enableRbacAuthorization accessPolicies publicNetworkAccess networkAcls privateEndpointConnections enableSoftDelete softDeleteRetentionInDays enablePurgeProtection",
+}
+
+
+# Resources that vanished from a subscription stay (as incomplete stubs) only
+# while a role assignment is scoped to them. The anti-join must go through
+# :AzureObject so it uses the (source_platform_id, scope) index: matching on
+# :AzureRoleAssignment label-scans every assignment per vanished resource,
+# which cost up to ~10 minutes per subscription when snapshots rotated.
+DROP_UNREFERENCED = """MATCH (n:AzureObject:AzureResource {source_platform_id:$p,subscription:$sub})
+WHERE n.incomplete AND NOT n:AzureKeyVault AND NOT EXISTS {
+  MATCH (a:AzureObject {source_platform_id:$p, scope:n.arm_id}) WHERE a:AzureRoleAssignment }
+DETACH DELETE n"""
+
+
+def opaque(platform, arm):
+    return sha256(f"{platform}:{arm.lower()}".encode()).hexdigest()
+
+
+def role_definition_id(arm):
+    """Tenant-level id of a role definition. ARM lists every definition (built-in
+    or custom) under each subscription's path, but its GUID is unique in the
+    tenant and the content is identical, so one node serves all subscriptions;
+    OBSERVED edges record which subscriptions list it."""
+    return "/providers/microsoft.authorization/roledefinitions/" + arm.lower().rstrip("/").rsplit("/", 1)[-1]
+
+
+def parent(arm):
+    parts = arm.split("/")
+    if len(parts) <= 3:
+        return None
+    if len(parts) >= 5 and parts[-4] == "providers":
+        return "/".join(parts[:-4])
+    return "/".join(parts[:-2])
+
+
+def normalize(platform, sub, dataset, item):
+    arm = item["id"].lower().rstrip("/")
+    if dataset == "role-definitions":
+        arm = role_definition_id(arm)
+    props = item.get("properties") or {}
+    kind = item.get("type") or {
+        "subscriptions": "Microsoft.Resources/subscriptions",
+        "resource-groups": "Microsoft.Resources/subscriptions/resourceGroups",
+    }.get(dataset, "")
+    identity = item.get("identity") or {}
+    ids = [identity.get("principalId")] + [
+        v.get("principalId")
+        for v in (identity.get("userAssignedIdentities") or {}).values()
+    ]
+    if kind.lower() == "microsoft.managedidentity/userassignedidentities":
+        ids.append(props.get("principalId") or item.get("principalId"))
+    row = {
+        "arm_id": arm,
+        "uid": opaque(platform, arm),
+        "subscription": sub,
+        "name": item.get("displayName")
+        or props.get("roleName")
+        or props.get("displayName")
+        or item.get("name")
+        or arm.split("/")[-1],
+        "type": kind,
+        "provider": kind.split("/")[0],
+        "location": item.get("location"),
+        "tags": json.dumps(item.get("tags") or {}),
+        "sku": json.dumps(item.get("sku") or props.get("sku")),
+        "parent": parent(arm),
+        "incomplete": False,
+    }
+    if dataset == "role-definitions":
+        # Shared across subscriptions: no owning subscription or parent scope.
+        row.update(subscription=None, parent=None)
+    if dataset == "resources":
+        row.update(
+            identities=[i.lower() for i in ids if i],
+            identity_type=identity.get("type"),
+            client_id=identity.get("clientId")
+            or props.get("clientId")
+            or item.get("clientId"),
+            resource_group=arm.split("/")[4] if "/resourcegroups/" in arm else None,
+        )
+    if dataset == "subscriptions":
+        row.update(tenant=item["tenantId"], state=item.get("state"))
+    if dataset == "management-groups":
+        ancestor = props.get("parent") or props.get("details", {}).get("parent") or {}
+        row.update(parent=(ancestor.get("id") or "").lower())
+    if dataset in FIELDS:
+        detail = {k: props[k] for k in FIELDS[dataset].split() if k in props}
+        if dataset == "key-vaults":
+            # Private endpoint responses can carry provider-specific fields.
+            detail["privateEndpointConnections"] = [
+                {
+                    "id": connection.get("id"),
+                    "state": connection.get("properties", {})
+                    .get("privateLinkServiceConnectionState", {})
+                    .get("status"),
+                }
+                for connection in detail.get("privateEndpointConnections") or []
+            ]
+            row["vault"] = json.dumps(detail)
+        else:
+            if dataset == "role-eligibilities":
+                detail["eligible"] = row["eligible"] = True
+            row.update(
+                detail=json.dumps(dict(detail, id=arm)),
+                principal=(props.get("principalId") or "").lower(),
+                scope=(props.get("scope") or "").lower(),
+                role=(props.get("roleDefinitionId") or "").lower(),
+            )
+    return {k: v for k, v in row.items() if v is not None}
+
+
+def publish(graph, p, sub, dataset, scan, items):
+    rows = [normalize(p, sub, dataset, i) for i in items]
+    label = LABELS[dataset]
+    stamp = dataset.replace("-", "_") + "_scan"
+    args = {
+        "p": p,
+        "sub": sub,
+        "scan": scan,
+        "now": datetime.now(UTC).isoformat(),
+    }
+
+    def write(tx):
+        if dataset == "management-groups":
+            links = [r for r in rows if r["arm_id"].startswith("/subscriptions/")]
+            tx.run(
+                """UNWIND $links AS link
+            MERGE (s:AzureObject {source_platform_id:$p,arm_id:link.arm_id})
+            SET s.parent=link.parent,s.hierarchy_scan=$scan""",
+                links=links,
+                **args,
+            ).consume()
+            tx.run(
+                """MATCH (s:AzureSubscription {source_platform_id:$p}) WHERE s.hierarchy_scan <> $scan REMOVE s.parent""",
+                **args,
+            ).consume()
+
+        entries = (
+            [r for r in rows if not r["arm_id"].startswith("/subscriptions/")]
+            if dataset == "management-groups"
+            else rows
+        )
+        # A management-group assignment or definition can be returned by
+        # several subscriptions. Reconcile each observation independently.
+        shared = dataset in (
+            "role-assignments",
+            "role-eligibilities",
+            "role-definitions",
+            "denies",
+        )
+        observation = ""
+        if shared:
+            previous = tx.run(
+                f"""MATCH (s:AzureObject:AzureSubscription {{source_platform_id:$p,subscription:$sub}})
+                -[r:OBSERVED]->(old:{label})
+                {"WHERE NOT old:AzureRoleEligibility" if dataset == "role-assignments" else ""} DELETE r RETURN old.arm_id AS arm""",
+                **args,
+            ).value()
+
+            observation = """ WITH n MATCH (s:AzureObject:AzureSubscription {source_platform_id:$p,subscription:$sub})
+                CREATE (s)-[:OBSERVED]->(n)"""
+        for start in range(0, len(entries), 500):
+            tx.run(
+                f"""UNWIND $rows AS row
+            MERGE (n:AzureObject {{source_platform_id:$p,arm_id:row.arm_id}})
+            SET n:{label}, n += row,n.{stamp}=$scan,n.collected_at=$now{observation}""",
+                rows=entries[start : start + 500],
+                **args,
+            ).consume()
+        if shared:
+            removed = set(previous).difference(row["arm_id"] for row in entries)
+            if removed:
+                tx.run(
+                    """UNWIND $removed AS arm MATCH (n:AzureObject {source_platform_id:$p,arm_id:arm})
+                WHERE NOT (:AzureSubscription)-[:OBSERVED]->(n) DETACH DELETE n""",
+                    removed=list(removed),
+                    **args,
+                ).consume()
+            return
+        if dataset == "subscriptions":
+            return
+        action = "DETACH DELETE n"
+        if dataset == "key-vaults":
+            action = "REMOVE n:AzureKeyVault,n.vault,n.key_vaults_scan"
+        if dataset == "resources":
+            action = "REMOVE n.resources_scan SET n.incomplete=true"
+        tx.run(
+            f"""MATCH (n:AzureObject:{label} {{source_platform_id:$p,subscription:$sub}})
+        WHERE n.{stamp} <> $scan {action}""",
+            **args,
+        ).consume()
+        if dataset == "resources":
+            tx.run(DROP_UNREFERENCED, **args).consume()
+        if dataset == "key-vaults":
+            policies = []
+            for row in rows:
+                for i, policy in enumerate(
+                    json.loads(row["vault"]).get("accessPolicies", [])
+                ):
+                    policies.append(
+                        {
+                            "arm_id": row["arm_id"] + "/policies/" + str(i),
+                            "parent": row["arm_id"],
+                            "principal": policy["objectId"].lower(),
+                            "detail": json.dumps(policy),
+                            "subscription": sub,
+                        }
+                    )
+            tx.run(
+                """MATCH (n:AzureAccessPolicy {source_platform_id:$p,subscription:$sub}) DETACH DELETE n""",
+                **args,
+            ).consume()
+            tx.run(
+                """UNWIND $rows AS row CREATE (n:AzureObject:AzureAccessPolicy {source_platform_id:$p}) SET n+=row""",
+                rows=policies,
+                **args,
+            ).consume()
+
+    with graph.get_session() as session:
+        session.execute_write(write)
+    return len(rows)
+
+
+def correlate(graph, p, linked, managed=True):
+    args = {"p": p, "linked": linked}
+    scopes = graph.execute_query(
+        """MATCH (a:AzureRoleAssignment {source_platform_id:$p})
+    WHERE a.scope STARTS WITH '/subscriptions/' RETURN DISTINCT a.scope AS arm""",
+        args,
+    )
+    refs = []
+    for record in scopes:
+        arm = record["arm"]
+        parts = arm.split("/")
+        if len(parts) < 5:
+            continue
+        kind = (
+            "/".join(parts[6::2])
+            if len(parts) > 6
+            else "Microsoft.Resources/subscriptions/resourceGroups"
+        )
+        if len(parts) > 7:
+            kind = parts[6] + "/" + "/".join(parts[7::2])
+        refs.append(
+            {
+                "arm_id": arm,
+                "subscription": parts[2],
+                "type": kind,
+                "name": parts[-1],
+                "parent": parent(arm),
+                "uid": opaque(p, arm),
+            }
+        )
+
+    # Auto-commit is required for CALL IN TRANSACTIONS. Consume the result so
+    # a failed batch cannot silently advance to the authorization stage.
+    def batches(source, variables, write, **extra):
+        query = (
+            f"{source} CALL {{ WITH {variables} {write} }} IN TRANSACTIONS OF 2000 ROWS"
+        )
+        with graph.get_session() as session:
+            session.run(query, **args, **extra).consume()
+
+    batches(
+        "UNWIND $refs AS row",
+        "row",
+        """
+        MERGE (n:AzureObject {source_platform_id:$p,arm_id:row.arm_id})
+        ON CREATE SET n+=row,n.incomplete=true,n:AzureResource""",
+        refs=refs,
+    )
+    batches(
+        """MATCH (n:AzureObject {source_platform_id:$p})-[r:CONTAINS|GRANTS_ROLE|AT_SCOPE|DENIES_AT|USES_MANAGED_IDENTITY|HAS_ACCESS_POLICY|GRANTS_TO|HAS_AZURE_ASSIGNMENT]-()
+        WHERE startNode(r)=n OR type(r)='HAS_AZURE_ASSIGNMENT'""",
+        "r",
+        "DELETE r",
+    )
+    batches(
+        """MATCH (n:AzureResource {source_platform_id:$p})
+        WHERE n.incomplete AND NOT n:AzureKeyVault AND NOT EXISTS {
+          MATCH (a:AzureObject:AzureRoleAssignment {source_platform_id:$p,scope:n.arm_id}) }""",
+        "n",
+        "DETACH DELETE n",
+    )
+    batches(
+        # Copies of access kept by earlier versions; rules now follow the graph.
+        "MATCH (f:AzureExposure {source_platform_id:$p})",
+        "f",
+        "DETACH DELETE f",
+    )
+    # Match the other endpoint via the composite platform/ARM index, avoiding
+    # a cartesian join of all definitions with all assignments.
+    for label, field, edge, reverse in [
+        ("AzureObject", "parent", "CONTAINS", True),
+        ("AzureAccessPolicy", "parent", "HAS_ACCESS_POLICY", True),
+        ("AzureRoleAssignment", "role", "GRANTS_ROLE", False),
+        ("AzureRoleAssignment", "scope", "AT_SCOPE", False),
+        ("AzureDenyAssignment", "scope", "DENIES_AT", False),
+    ]:
+        rel = f"(b)-[:{edge}]->(a)" if reverse else f"(a)-[:{edge}]->(b)"
+        where = (
+            " AND (a:AzureResource OR a:AzureResourceGroup OR a:AzureSubscription OR a:AzureManagementGroup)"
+            if edge == "CONTAINS"
+            else ""
+        )
+        batches(
+            f"MATCH (a:{label} {{source_platform_id:$p}}) WHERE a.{field} IS NOT NULL"
+            + where,
+            "a",
+            f"MATCH (b:AzureObject {{source_platform_id:$p,arm_id:a.{field}}}) MERGE {rel}",
+        )
+    # "/" is above every management group; the root group stands for it.
+    batches(
+        "MATCH (a:AzureRoleAssignment {source_platform_id:$p,scope:'/'})",
+        "a",
+        """MATCH (m:AzureManagementGroup {source_platform_id:$p})
+        WHERE NOT (m)<-[:CONTAINS]-() MERGE (a)-[:AT_SCOPE]->(m)""",
+    )
+    batches(
+        """MATCH (a:AzureRoleAssignment {source_platform_id:$p})
+        WHERE NOT (a)-[:GRANTS_ROLE]->()""",
+        "a",
+        """
+        WITH a,'/providers/microsoft.authorization/roledefinitions/'+last(split(a.role,'/')) AS id
+        MATCH (r:AzureObject:AzureRoleDefinition {source_platform_id:$p,arm_id:id})
+        MERGE (a)-[:GRANTS_ROLE]->(r)""",
+    )
+    for label, field, rel in [
+        ("AzureRoleAssignment", "[a.principal]", "(b)-[:HAS_AZURE_ASSIGNMENT]->(a)"),
+        ("AzureAccessPolicy", "[a.principal]", "(a)-[:GRANTS_TO]->(b)"),
+        ("AzureResource", "a.identities", "(a)-[:USES_MANAGED_IDENTITY]->(b)"),
+    ]:
+        if not managed and label == "AzureResource":
+            continue
+        for target in ("EntraIDServicePrincipal", "EntraIDUser", "EntraIDGroup"):
+            if label == "AzureResource" and target != "EntraIDServicePrincipal":
+                continue
+            batches(
+                f"MATCH (a:{label} {{source_platform_id:$p}}) UNWIND {field} AS pid",
+                "a,pid",
+                f"MATCH (b:{target} {{source_platform_id:$linked,object_id:pid}}) MERGE {rel}",
+            )

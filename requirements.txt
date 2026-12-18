@@ -1,0 +1,31 @@
+# Web Framework
+fastapi==0.115.0
+uvicorn[standard]==0.32.0
+pydantic==2.9.2
+pydantic-settings==2.5.2
+
+# Azure SDK
+azure-identity==1.19.0
+
+# Database
+sqlalchemy==2.0.35
+alembic==1.13.3
+psycopg2-binary==2.9.10
+neo4j==5.25.0
+
+# Task Queue
+celery==5.4.0
+croniter==6.0.0
+kombu==5.4.2
+redis==5.0.8
+watchdog==6.0.0
+
+# Utilities
+python-dotenv==1.0.1
+python-dateutil==2.9.0
+httpx==0.27.2
+tenacity==9.0.0
+
+argon2-cffi
+PyJWT[crypto]>=2.10.1
+msal>=1.31

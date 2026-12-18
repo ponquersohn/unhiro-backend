@@ -1,0 +1,3 @@
+"""
+EntraID-specific PostgreSQL models.
+"""
