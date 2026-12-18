@@ -1,0 +1,17 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  generateName: unhiro-db-setup-
+spec:
+  backoffLimit: 3
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: setup
+          image: ghcr.io/ponquersohn/unhiro-backend:nonprod
+          imagePullPolicy: Always
+          command: ["unhiro-setup-db"]
+          envFrom:
+            - secretRef:
+                name: unhiro-backend-db
