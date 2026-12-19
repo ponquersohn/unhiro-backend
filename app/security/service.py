@@ -313,33 +313,3 @@ def events(outcome: str = "", user: str = "", offset: int = 0, since: str = ""):
 @router.get("/audit/{id}")
 def event(id: int):
     return one(rows("SELECT * FROM audit_logs WHERE id=:id", id=id))
-
-
-execution_sql = (
-    "SELECT id,task_id,state,worker_id,created_at,completed_at FROM task_executions"
-)
-
-
-@router.get("/settings/executions")
-def executions(state: str = "", task_id: int = 0, offset: int = 0):
-    return rows(
-        execution_sql
-        + " WHERE (:state='' OR state=:state) AND (:task=0 OR task_id=:task) ORDER BY id DESC LIMIT 100 OFFSET :offset",
-        task=task_id,
-        state=state.upper(),
-        offset=offset,
-    )
-
-
-@router.get("/settings/executions/{id}")
-def execution(id: int):
-    return one(rows(execution_sql + " WHERE id=:id", id=id))
-
-
-@router.get("/settings/executions/{id}/logs")
-def logs(id: int, cursor: int = 0):
-    return rows(
-        "SELECT id,level,message,created_at FROM task_execution_logs WHERE task_execution_id=:id AND id>:cursor ORDER BY id LIMIT 500",
-        id=id,
-        cursor=cursor,
-    )

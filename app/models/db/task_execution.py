@@ -37,7 +37,9 @@ class TaskExecution(Base):
     details = Column(JSON, nullable=False, default={})
     # Contains:
     # {
+    #   "trigger": "connection_test",         -- Only when not a manual or scheduled run
     #   "stage": "data_collection",           -- Current/completed stage
+    #   "progress": 40, "message": "...",     -- Last reported progress
     #   "effect": "created 100 apps",         -- What changed
     #   "summary": {                          -- Last successful run info
     #     "last_successful_run": "2025-11-27T10:30:00",
@@ -50,6 +52,7 @@ class TaskExecution(Base):
 
     # Timing
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False, index=True)
+    started_at = Column(DateTime(timezone=True), nullable=True)
     completed_at = Column(DateTime(timezone=True), nullable=True, index=True)
 
     # Relationships

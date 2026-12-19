@@ -254,7 +254,7 @@ class PlatformService:
             query = query.filter(Platform.enabled.is_(True))
 
         total = query.count()
-        db_platforms = query.offset(skip).limit(limit).all()
+        db_platforms = query.order_by(Platform.id).offset(skip).limit(limit).all()
         platforms = [self.platform_from_db_platform(p) for p in db_platforms]
 
         return platforms, total
@@ -289,21 +289,27 @@ class PlatformService:
         if request.display_name is not None:
             db_platform.display_name = request.display_name
 
-        if request.enabled is not None:
+        # Fields the request leaves out keep their value instead of getting the default.
+        sent = request.model_fields_set
+        if "enabled" in sent:
             db_platform.enabled = request.enabled
 
-        if request.config is not None:
-            if request.platform_type != db_platform.platform_type:
-                raise ValueError("Cannot change platform type")
+        if request.platform_type != db_platform.platform_type:
+            raise ValueError("Cannot change platform type")
+        if "config" in sent:
             db_platform.config = self._config(request, db_platform.config)
 
-        if request.credential_assignment_mode is not None:
+        if "credential_assignment_mode" in sent:
             db_platform.credential_assignment_mode = request.credential_assignment_mode
 
-        # Update credential on all tasks if in basic mode and credential_id provided
-        if request.credential_id is not None and request.credential_assignment_mode == "basic":
+        # In basic mode one credential serves every task. Null means unchanged (the CLI
+        # sends it when none is given); remove a credential on the task itself.
+        if request.credential_id is not None and db_platform.credential_assignment_mode == "basic":
+            from app.services.task_service import TaskService
+
             for task in db_platform.tasks:
                 task.credential_id = request.credential_id
+                TaskService(self.db)._validate_schedule(task)
 
         # Note: updated_by is auto-set by the Auditable mixin via onupdate
         self.db.commit()

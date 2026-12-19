@@ -56,6 +56,9 @@ class Settings(BaseSettings):
     SCAN_MAX_CONCURRENT_REQUESTS: int = 5  # Max parallel API requests
     SCAN_PAGE_SIZE: int = 999  # Microsoft Graph max page size
 
+    # How long a worker that stopped responding stays listed as offline
+    WORKER_OFFLINE_RETENTION_MINUTES: int = 60
+
     # Platform feature flags
     SHOW_SYSTEM_DATA: bool = True
 

@@ -6,7 +6,7 @@ Schema Hierarchy:
 - BasePlatformRequest (base) -> EntraIDPlatformRequest, SystemPlatformRequest
 """
 
-from typing import Literal, Optional, Union, get_args
+from typing import Annotated, Literal, Optional, Union, get_args
 
 from app.integrations.entraid.definition import EntraIDPlatform
 from app.integrations.system.definition import SystemPlatform
@@ -53,16 +53,19 @@ class EntraIDConfigRequest(PlatformConfigRequest):
     optional (and expensive) full-directory sync inside the full poll task.
     """
 
-    tenant_id: Optional[str] = None
+    tenant_id: Optional[str] = Field(
+        None, title="Tenant ID", description="The Entra tenant to read. It cannot change later.",
+        json_schema_extra={"ui": {"required": True, "immutable": True}},
+    )
     sync_users_and_groups: bool = Field(
-        False,
-        description="Enumerate ALL directory users and groups (not just app owners). "
-        "Heavy at scale — off by default.",
+        False, title="Sync all users and groups",
+        description="Read the whole directory, not only application owners. Slow on large tenants.",
+        json_schema_extra={"ui": {"section": "Directory"}},
     )
     sync_group_memberships: bool = Field(
-        True,
-        description="Pull group memberships (MEMBER_OF edges). Only applies when "
-        "sync_users_and_groups is enabled.",
+        True, title="Sync group memberships",
+        description="Read who belongs to each group, so access through groups can be resolved.",
+        json_schema_extra={"ui": {"section": "Directory", "when": {"sync_users_and_groups": True}}},
     )
 
 
@@ -144,7 +147,22 @@ class CyeraRequest(BasePlatformRequest):
     config: CyeraConfig = Field(default_factory=CyeraConfig)
 
 
-AnyPlatformRequest = Union[EntraIDPlatformRequest, SystemPlatformRequest, AzureRequest, CyeraRequest]
+# The discriminator keeps validation errors to the platform type that was sent.
+AnyPlatformRequest = Annotated[
+    Union[EntraIDPlatformRequest, SystemPlatformRequest, AzureRequest, CyeraRequest],
+    Field(discriminator="platform_type"),
+]
+
+def config_schema(platform_type: str) -> dict:
+    """JSON Schema of a platform's settings; the settings form is built from it.
+
+    A property may carry `ui` hints: `section`, `required`, `immutable` (fixed
+    after creation), `hidden` (derived by the server), `when` (shown only while
+    other settings have these values) and `platform_type` (pick a platform).
+    """
+    request = AllPlatformRequests[platform_type]
+    return request.model_fields["config"].annotation.model_json_schema()
+
 
 # Mapping from platform_type to request class for dynamic instantiation
 AllPlatformRequests = {

@@ -12,6 +12,8 @@ class Worker(Base):
     __tablename__ = TABLE_WORKERS
 
     worker_id = Column(String(255), primary_key=True)  # hostname@pid
+    # Celery node name. Runs store it as their worker_id.
+    name = Column(String(255), nullable=True, index=True)
     hostname = Column(String(255), nullable=False)
     pid = Column(Integer, nullable=True)
 

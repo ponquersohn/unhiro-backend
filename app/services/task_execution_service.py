@@ -26,6 +26,7 @@ class TaskExecutionService:
                 return False
             execution.state = "STARTED"
             execution.worker_id = worker_id
+            execution.started_at = datetime.now(timezone.utc)
             db.commit()
             return True
         finally:
@@ -36,6 +37,7 @@ class TaskExecutionService:
         task_id: int,
         celery_task_id: Optional[str] = None,
         worker_id: Optional[str] = None,
+        details: Optional[dict] = None,
     ) -> TaskExecution:
         """
         Create a new task execution record.
@@ -44,6 +46,7 @@ class TaskExecutionService:
             task_id: Database ID of the task
             celery_task_id: Optional Celery task ID for tracking (can be added later)
             worker_id: Optional worker ID
+            details: Initial details, such as what triggered the run
 
         Returns:
             Created TaskExecution record
@@ -55,7 +58,10 @@ class TaskExecutionService:
                 state="QUEUED",
                 celery_task_id=celery_task_id,
                 worker_id=worker_id,
-                details={},
+                # The caller sends it with its own arguments; without this mark
+                # the scheduler would send it again without them.
+                dispatched_at=datetime.now(timezone.utc),
+                details=details or {},
             )
             db.add(execution)
             db.commit()
@@ -107,6 +113,8 @@ class TaskExecutionService:
         effect: Optional[str] = None,
         error: Optional[str] = None,
         worker_id: Optional[str] = None,
+        progress: Optional[float] = None,
+        message: Optional[str] = None,
     ) -> Optional[TaskExecution]:
         """
         Update task execution status.
@@ -118,6 +126,8 @@ class TaskExecutionService:
             effect: What changed (e.g., "created 100 apps")
             error: Error message if failed
             worker_id: Worker executing the task
+            progress: Overall progress (0-100)
+            message: What the task is doing, for people
 
         Returns:
             Updated TaskExecution or None if not found
@@ -164,13 +174,17 @@ class TaskExecutionService:
             if stage:
                 execution.details["stage_started_at"] = now.isoformat()
                 execution.details["stage"] = stage
+            if progress is not None:
+                execution.details["progress"] = round(float(progress), 1)
+            if message:
+                execution.details["message"] = message
             if effect:
                 execution.details["effect"] = effect
             if error:
                 execution.details["error"] = error
 
             # Mark the JSON field as modified for SQLAlchemy
-            if any([stage, effect, error]):
+            if any([stage, effect, error, message]) or progress is not None:
                 attributes.flag_modified(execution, "details")
 
             # Set completion timestamp if task is done
@@ -211,11 +225,14 @@ class TaskExecutionService:
             db.close()
 
     @staticmethod
-    def reap_orphaned(hostname: str, db: Optional[Session] = None) -> list[int]:
-        """Fail executions a restarted worker left behind.
+    def reap_orphaned(
+        hostname: str, db: Optional[Session] = None,
+        reason: str = "Worker restarted before the task finished",
+    ) -> list[int]:
+        """Fail executions a restarted or lost worker left behind.
 
-        Called when the worker named `hostname` starts: nothing can still be
-        running under that name, so any STARTED execution recorded for it was
+        Called when the worker named `hostname` starts, or is removed after being
+        offline for too long: nothing can still be running under that name, so any STARTED execution recorded for it was
         killed (watchmedo restart, deploy, OOM) before it could report. Azure
         polls also leave coverage rows in Running; those become Partial, as
         the poll's own interruption path does.
@@ -233,12 +250,12 @@ class TaskExecutionService:
             now = datetime.now(timezone.utc)
             for execution in orphans:
                 from app.models.db.task_execution_log import TaskExecutionLog
-                db.add(TaskExecutionLog(task_execution_id=execution.id,level="ERROR",message="Worker restarted before completion"))
+                db.add(TaskExecutionLog(task_execution_id=execution.id,level="ERROR",message=reason))
                 execution.state = "FAILURE"
                 execution.completed_at = now
                 execution.details = {
                     **(execution.details or {}),
-                    "error": "Worker restarted before the task finished",
+                    "error": reason,
                 }
                 task = db.get(Task, execution.task_id)
                 if task and task.task_definition_name.endswith("FullAzurePollTask"):

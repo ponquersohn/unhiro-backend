@@ -16,6 +16,18 @@ execution = ContextVar("execution", default=0)
 host = socket.gethostname()
 
 
+def worth_keeping(event):
+    """Whether a line belongs in the log of a run.
+
+    A line without safe text is only a code location. That helps when it marks
+    a problem; otherwise it hides the lines that say what happened. Celery
+    repeats a failure the task already logged.
+    """
+    if event["message"] != event["context"]:
+        return True
+    return event["level"] not in ("DEBUG", "INFO") and not event["context"].startswith("celery.")
+
+
 class Handler(logging.Handler):
     def __init__(self, source):
         super().__init__(logging.INFO)
@@ -39,6 +51,8 @@ class Handler(logging.Handler):
                         r, "security_event", f"{r.name}.{r.funcName}:{r.lineno}"
                     ),
                     dropped=self.dropped,
+                    context=f"{r.name}.{r.funcName}:{r.lineno}",
+                    created=r.created,
                 )
             )
         except queue.Full:
@@ -66,13 +80,13 @@ class Handler(logging.Handler):
             except Exception:
                 self.dropped += len(batch)
             try:
-                tasks = [e for e in batch if e["execution_id"]]
+                tasks = [e for e in batch if e["execution_id"] and worth_keeping(e)]
                 if tasks or time.time() > cleanup:
                     with engine.begin() as db:
                         if tasks:
                             db.execute(
                                 text(
-                                    "INSERT INTO task_execution_logs(task_execution_id,level,message) VALUES(:execution_id,:level,:message)"
+                                    "INSERT INTO task_execution_logs(task_execution_id,level,message,context,created_at) VALUES(:execution_id,:level,:message,:context,to_timestamp(:created))"
                                 ),
                                 tasks,
                             )
@@ -107,17 +121,20 @@ def start(task, kwargs, **kw):
         tuple((task.request.headers or {}).get("unhiro_actor", (0, "system", "")))
     )
     execution.set(kwargs.get("execution_id"))
-    logging.getLogger(__name__).info(
-        "Started", extra={"security_event": "Task started"}
-    )
+    # A run logs its start once it is claimed: the same message can arrive twice.
+    if not execution.get():
+        logging.getLogger(__name__).info(
+            "Started", extra={"security_event": "Task started"}
+        )
 
 
 @signals.task_postrun.connect
 def finish(state, **kw):
     try:
-        logging.getLogger(__name__).info(
-            "Finished", extra={"security_event": "Task " + str(state)}
-        )
+        if state != "IGNORED":
+            logging.getLogger(__name__).info(
+                "Finished", extra={"security_event": "Task " + str(state)}
+            )
         audit(
             "task-complete",
             str(state).lower(),

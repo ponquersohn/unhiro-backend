@@ -10,18 +10,33 @@ from app.integrations.base import PlatformDefinition
 from .tasks.full_poll import FullAzurePollTask
 
 
+def _collect(title: str, description: str):
+    return Field(True, title=title, description=description, json_schema_extra={"ui": {"section": "What to collect"}})
+
+
 class AzureConfig(BaseModel):
-    linked_platform_id: int
-    tenant_id: str = ""
-    subscriptions: list[UUID] = Field(default_factory=list)
-    all_subscriptions: bool = False
-    management_groups: bool = True
-    resources: bool = True
-    rbac: bool = True
-    key_vaults: bool = True
-    groups: bool = True
-    managed_identities: bool = True
-    automatic_risk: bool = True
+    linked_platform_id: int = Field(
+        title="Linked Entra tenant", description="Azure principals are matched to the accounts of this tenant. It cannot change later.",
+        json_schema_extra={"ui": {"platform_type": "entraid", "required": True, "immutable": True}},
+    )
+    tenant_id: str = Field("", title="Tenant ID", json_schema_extra={"ui": {"hidden": True}})
+    all_subscriptions: bool = Field(
+        False, title="All enabled subscriptions", description="Find the tenant's subscriptions at the start of every run.",
+        json_schema_extra={"ui": {"section": "Subscriptions"}},
+    )
+    subscriptions: list[UUID] = Field(
+        default_factory=list, title="Subscription IDs", description="One per line, or separated by commas.",
+        json_schema_extra={"ui": {"section": "Subscriptions", "required": True, "when": {"all_subscriptions": False}}},
+    )
+    management_groups: bool = _collect("Management groups", "The hierarchy above subscriptions and access inherited from it.")
+    resources: bool = _collect("Resources", "Resource groups and resources.")
+    rbac: bool = _collect("Roles and assignments", "Role definitions, assignments, eligibilities and denies.")
+    key_vaults: bool = _collect("Key vaults", "Vaults and their access policies.")
+    groups: bool = _collect("Access through groups", "Follow group memberships of the linked tenant when resolving access.")
+    managed_identities: bool = _collect("Managed identities", "Link managed identities to their service principals.")
+    automatic_risk: bool = Field(
+        True, title="Evaluate risk after collection", json_schema_extra={"ui": {"section": "After collection"}},
+    )
 
     @field_validator("subscriptions")
     @classmethod

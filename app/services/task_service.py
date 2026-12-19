@@ -7,6 +7,7 @@ from app.api.schemas.tasks import AllTasks, AnyTask
 from app.core.config import settings
 from app.models.db.platform import Platform
 from app.models.db.task import Task
+from app.services.run_service import recent_by_task
 from app.services.scheduler_service import SCHEDULER_NAME, next_occurrence
 from datetime import datetime, timezone
 from sqlalchemy.orm import Session
@@ -124,8 +125,11 @@ class TaskService:
             query = query.filter((Platform.is_system.is_(False)) | (Task.task_definition_name == SCHEDULER_NAME))
 
         total = query.count()
-        db_tasks = query.order_by(Task.created_at.desc()).offset(skip).limit(limit).all()
+        db_tasks = query.order_by(Platform.display_name, Task.id).offset(skip).limit(limit).all()
         tasks = [self.task_from_db_task(t) for t in db_tasks]
+        recent = recent_by_task(self.db, [t.id for t in tasks])
+        for task in tasks:
+            task.recent_runs = recent.get(task.id, [])
 
         return tasks, total
 

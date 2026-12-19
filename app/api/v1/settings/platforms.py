@@ -8,7 +8,7 @@ Separate from platform-catalog which shows available platform definitions.
 import logging
 
 from app.api.common import PaginatedResponse, PaginationParams
-from app.api.schemas.platforms import AnyPlatform, AnyPlatformRequest
+from app.api.schemas.platforms import AnyPlatform, AnyPlatformRequest, config_schema
 from app.core.config import settings
 from app.db.postgres import get_db
 from app.integrations.registry import PlatformRegistry
@@ -36,7 +36,10 @@ def get_platform_catalog():
             # Skip system platform - it's for internal use only
             if platform_type == "system" and not settings.SHOW_SYSTEM_DATA:
                 continue
-            definitions[platform_type] = definition.to_dict()
+            definitions[platform_type] = {
+                **definition.to_dict(),
+                "config_schema": config_schema(platform_type),
+            }
         return definitions
     except Exception as e:
         msg = f"Error listing platform catalog: {e}"

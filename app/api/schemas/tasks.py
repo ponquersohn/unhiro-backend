@@ -70,6 +70,7 @@ class WorkerResponse(BaseModel):
     """Response schema for worker information."""
 
     worker_id: str
+    name: Optional[str] = Field(None, description="Node name that runs refer to")
     hostname: str
     pid: Optional[int] = None
     queues: List[str]
@@ -80,6 +81,7 @@ class WorkerResponse(BaseModel):
     total_tasks_failed: int = 0
     registered_at: datetime
     last_seen_at: datetime
+    running: List[Dict[str, Any]] = Field([], description="Runs in progress on this worker")
 
     class Config:
         from_attributes = True
@@ -155,6 +157,7 @@ class TaskBase(AuditableSchema):
     lease_expires_at: Optional[datetime] = None
     credential_id: Optional[int] = Field(None, description="Credential ID to use for this task")
     config: Optional[Dict[str, Any]] = Field(None, description="Task-specific configuration")
+    recent_runs: List[Dict[str, Any]] = Field([], description="Read-only: latest runs, newest first")
 
 
 class FullEntraPollTaskConfig(TaskBase):

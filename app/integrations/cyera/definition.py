@@ -9,13 +9,14 @@ from .tasks.import_facts import CyeraImportTask
 
 
 class CyeraConfig(BaseModel):
-    region: Literal["us", "eu"] = "us"
+    region: Literal["us", "eu"] = Field("us", title="Region", description="Where your Cyera account is hosted.")
     min_records: int = Field(
         1_000_000,
         ge=1,
+        title="Minimum records",
         description="Read users with at least this many records above the shared amount. Rules below it cannot match.",
     )
-    report_only: bool = Field(True, description="Report the number of users per level without saving anything on them")
+    report_only: bool = Field(True, title="Report only", description="Report the number of users per level without saving anything on them")
 
 
 class CyeraPlatform(AuditableSchema):

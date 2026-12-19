@@ -9,6 +9,7 @@ from app.api.v1 import reports, dashboard, graph, health, identities, live_detai
 from app.api.v1 import permission_risk as permission_risk_api
 from app.api.v1 import risk as risk_api
 from app.api.v1.settings import credentials as settings_credentials
+from app.api.v1.settings import executions as settings_executions
 from app.api.v1.settings import platforms as settings_platforms
 from app.api.v1.settings import tasks as settings_tasks
 from app.api.v1.settings import workers as settings_workers
@@ -96,6 +97,7 @@ app.include_router(health.router, prefix=settings.API_PREFIX, tags=["Health"])
 app.include_router(settings_credentials.router, prefix=settings.API_PREFIX, tags=["Credentials Management"])
 app.include_router(settings_platforms.router, prefix=settings.API_PREFIX, tags=["Platforms"])
 app.include_router(settings_tasks.router, prefix=settings.API_PREFIX, tags=["Task Management"])
+app.include_router(settings_executions.router, prefix=settings.API_PREFIX, tags=["Task Runs"])
 app.include_router(settings_workers.router, prefix=settings.API_PREFIX, tags=["Workers"])
 app.include_router(risk_api.router, prefix=settings.API_PREFIX, tags=["Risk Engine"])
 app.include_router(permission_risk_api.router, prefix=settings.API_PREFIX, tags=["Permission Risk"])
