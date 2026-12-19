@@ -14,6 +14,7 @@ from time import monotonic
 from typing import Any, Dict, List, Optional
 
 from app.core.config import settings
+from app.workers.task_log import log_event
 from azure.core.credentials import AccessToken
 from azure.identity import ClientSecretCredential, DefaultAzureCredential
 
@@ -181,8 +182,8 @@ class EntraIDCollector:
         async for page in self.graph.pages("/applications?$top=999"):
             page_count += 1
             applications.extend(self._serialize_application(app) for app in page)
-            logger.info(f"[APPS] Page {page_count}: {len(page)} apps (total: {len(applications)})")
-        logger.info(f"[APPS] Collection complete: {len(applications)} applications")
+            log_event(logger, f"App registrations page {page_count}: {len(page)} read, {len(applications)} in total")
+        log_event(logger, f"App registrations read: {len(applications)}")
         return applications
 
     async def collect_all_service_principals(self) -> Dict[str, Dict[str, Any]]:
@@ -197,8 +198,8 @@ class EntraIDCollector:
             for sp in page:
                 data = self._serialize_service_principal(sp)
                 service_principals[data["id"]] = data
-            logger.info(f"[SPs-full] Page {page_count}: {len(page)} SPs (total: {len(service_principals)})")
-        logger.info(f"[SPs-full] Complete: {len(service_principals)} service principals")
+            log_event(logger, f"Service principals page {page_count}: {len(page)} read, {len(service_principals)} in total")
+        log_event(logger, f"Service principals read: {len(service_principals)}")
         return service_principals
 
     async def get_service_principal_for_app(self, app_id: str) -> Optional[Dict[str, Any]]:
@@ -217,7 +218,10 @@ class EntraIDCollector:
                 "appRoleAssignmentRequired,appOwnerOrganizationId,appRoles,oauth2PermissionScopes"
             )
         except Exception as e:
-            logger.warning(f"Error collecting service principal for app {app_id}: {e}")
+            logger.warning(
+                f"Error collecting service principal for app {app_id}: {e}",
+                extra={"security_event": f"Could not read the service principal of app {app_id}: {type(e).__name__}"},
+            )
             return None  # not cached, so a later call can retry
         rows = (response or {}).get("value") or []
         result = None
@@ -255,7 +259,7 @@ class EntraIDCollector:
                     "scopes": (grant.get("scope") or "").split(),
                 })
             page_count += 1
-            logger.info("Delegated consent page %d: %d grants collected", page_count, len(grants))
+            log_event(logger, f"Delegated consent page {page_count}: {len(grants)} grants in total")
         return grants
 
     async def _collect_oauth2_grants_streaming(self) -> Dict[str, set]:
@@ -273,7 +277,7 @@ class EntraIDCollector:
         found = await self.graph.get(f"/servicePrincipals?$filter=appId eq '{MS_GRAPH_APP_ID}'&$select=id")
         rows = (found or {}).get("value") or []
         if not rows:
-            logger.warning("[APP_ROLES] Microsoft Graph service principal not found in tenant")
+            log_event(logger, "Microsoft Graph service principal not found in tenant", logging.WARNING)
             return {}
         msgraph_sp_id = rows[0]["id"]
         assignments_by_principal: Dict[str, List[Dict[str, Any]]] = {}
@@ -294,7 +298,7 @@ class EntraIDCollector:
                     "resource_display_name": assignment.get("resourceDisplayName"),
                 })
                 total += 1
-        logger.info(f"[APP_ROLES] {total} assignments for {len(assignments_by_principal)} principals")
+        log_event(logger, f"Application permission grants read: {total} for {len(assignments_by_principal)} principals")
         return assignments_by_principal
 
     async def collect_all_resources_parallel(self) -> Dict[str, Any]:
@@ -430,9 +434,9 @@ class EntraIDCollector:
             page_count += 1
             users = [self._user(u) for u in page]
             total += len(users)
-            logger.info(f"[USERS] Page {page_count}: {len(users)} users (total: {total})")
+            log_event(logger, f"Users page {page_count}: {len(users)} read, {total} in total")
             yield ("page", users)
-        logger.info(f"[USERS] Collection complete: {total} users across {page_count} pages")
+        log_event(logger, f"Users read: {total}")
 
     async def stream_group_list(self):
         """Yield lists of group dicts (no members), 999 per page."""
@@ -440,7 +444,7 @@ class EntraIDCollector:
         async for page in self.graph.pages(f"/groups?$select={GROUP_SELECT}&$top=999", prefetch=True):
             total += len(page)
             yield [self._group(g) for g in page]
-        logger.info(f"[GROUPS] Listed {total} groups")
+        log_event(logger, f"Groups read: {total}")
 
     def _member_edges(self, gid: str, rows: List[Dict], stats: Dict[str, int]) -> List[Dict[str, str]]:
         edges = []

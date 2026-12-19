@@ -102,7 +102,9 @@ def start(
     if not task or (not run.reference and not task.credential_id):
         raise HTTPException(400, "Select an enabled task and credential")
     job = str(uuid4())
-    execution = TaskExecutionService.create_execution(task.id, job)
+    execution = TaskExecutionService.create_execution(
+        task.id, job, details={"trigger": "connection_test"} if probe else None
+    )
     temporary.cache().setex("job:" + job, 14400, json.dumps([binding, run.reference]))
     try:
         celery.send_task(

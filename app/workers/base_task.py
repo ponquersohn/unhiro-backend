@@ -5,6 +5,7 @@ import traceback
 from typing import Any, Optional
 
 from app.services.task_execution_service import TaskExecutionService
+from app.workers.task_log import log_event
 from celery import Task as CeleryTask
 from celery.exceptions import Ignore
 
@@ -57,6 +58,7 @@ class BaseTask(CeleryTask):
         if not TaskExecutionService.claim_execution(execution_id, task_id, worker_id):
             raise Ignore("Execution already claimed or completed")
         self.execution = execution
+        log_event(logger, f"Started on {worker_id}")
 
     def on_success(self, retval: Any, task_id: str, args: tuple, kwargs: dict) -> None:
         """Called on successful task completion."""
@@ -75,11 +77,14 @@ class BaseTask(CeleryTask):
             if isinstance(exc, Ignore):
                 return
             stack_trace = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
-            TaskExecutionService.record_error(
+            execution = TaskExecutionService.record_error(
                 celery_task_id=task_id,
                 error_message=str(exc),
                 stack_trace=stack_trace,
             )
+            stage = (execution.details or {}).get("stage") if execution else None
+            # The text of the error can name people; it stays on the run itself.
+            log_event(logger, f"{type(exc).__name__}" + (f" in stage {stage}" if stage else ""), logging.ERROR)
         except Exception as e:
             logger.error(f"Failed to update task execution failure for {task_id}: {e}")
 
@@ -103,17 +108,20 @@ class BaseTask(CeleryTask):
             task_id: The Celery task ID
             stage: Name of the current stage (e.g., 'collecting', 'processing')
             progress: Progress percentage (0-100)
-            message: Optional human-readable message
+            message: Optional human-readable message. It is stored in the task
+                log, so write fixed words and counts, never names or errors.
 
         Also updates the Celery state for real-time monitoring.
         """
         try:
-            logger.info("Task progress", extra={"security_event": f"Progress {float(progress):.1f}%"})
+            log_event(logger, f"{message or stage} ({float(progress):.0f}%)")
             # Update task execution record with progress
             TaskExecutionService.update_execution_status(
                 celery_task_id=task_id,
                 state="STARTED",
                 stage=stage,
+                progress=progress,
+                message=message,
             )
             # Also update the Celery state (for real-time monitoring)
             self.update_state(

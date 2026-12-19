@@ -7,11 +7,14 @@ from croniter import croniter
 from sqlalchemy.exc import IntegrityError
 
 from app.db.postgres import SessionLocal
+from app.models.db.platform import Platform
 from app.models.db.task import Task
 from app.models.db.task_execution import TaskExecution
 
 SCHEDULER_NAME = "app.integrations.system.tasks.SchedulerTask"
 LEASE = timedelta(seconds=90)
+# Send a queued run again only when its message was probably lost.
+REDELIVER_AFTER = timedelta(minutes=10)
 
 
 def next_occurrence(schedule: str, after: datetime) -> datetime:
@@ -40,7 +43,11 @@ def deliver_queued():
     from app.workers.worker_config import app
     db = SessionLocal()
     try:
-        runs = db.query(TaskExecution).filter(TaskExecution.state == "QUEUED").order_by(TaskExecution.id).limit(100).all()
+        stale = datetime.now(timezone.utc) - REDELIVER_AFTER
+        runs = db.query(TaskExecution).filter(
+            TaskExecution.state == "QUEUED",
+            TaskExecution.dispatched_at.is_(None) | (TaskExecution.dispatched_at < stale),
+        ).order_by(TaskExecution.id).limit(100).all()
         registry = PlatformRegistry()
         for run in runs:
             task = db.get(Task, run.task_id)
@@ -64,7 +71,9 @@ def schedule_due(now=None):
     now = now or datetime.now(timezone.utc)
     db = SessionLocal()
     try:
-        tasks = db.query(Task).filter(Task.enabled.is_(True), Task.schedule.isnot(None),
+        # Runs of a disabled platform would only fail.
+        active = db.query(Platform.id).filter(Platform.enabled.is_(True))
+        tasks = db.query(Task).filter(Task.enabled.is_(True), Task.schedule.isnot(None), Task.platform_id.in_(active),
                                       (Task.next_run_at <= now) | (Task.next_run_at.is_(None))).with_for_update(skip_locked=True).all()
         for task in tasks:
             if task.task_definition_name == SCHEDULER_NAME:

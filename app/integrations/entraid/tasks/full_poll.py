@@ -17,6 +17,7 @@ from app.db.neo4j import get_neo4j
 from app.db.postgres import SessionLocal
 from app.integrations.base import PlatformTask
 from app.workers.base_task import BaseTask
+from app.workers.task_log import log_event
 from app.integrations.entraid.neo4j_batch_service import Neo4jBatchService
 from app.integrations.entraid.person import person_key
 from app.integrations.entraid.processor import EntraIdProcessor
@@ -149,7 +150,6 @@ class FullEntraPollTask(PlatformTask):
         logger.info(f"[Task {task_id}] Scan ID: {scan_id}")
 
         # ── Phase 1: Parallel collection ──────────────────────────────────
-        logger.info(f"[Task {task_id}] Phase 1: Downloading from Microsoft Graph")
         self.update_progress(task_id, "downloading", 10, "Downloading data from Microsoft Graph")
 
         resources = await connector.collect_all_resources_parallel()
@@ -166,23 +166,22 @@ class FullEntraPollTask(PlatformTask):
         oauth2_consents: Dict[str, Set[str]] = resources["oauth2_consents"]
         app_role_assignments: Dict[str, List[Dict]] = resources["app_role_assignments"]
 
-        logger.info(
-            f"[Task {task_id}] Downloaded: {len(applications)} apps, "
-            f"{len(full_sps)} SPs, "
-            f"{sum(len(v) for v in oauth2_consents.values())} OAuth2 consents, "
-            f"{sum(len(v) for v in app_role_assignments.values())} app role assignments"
+        log_event(
+            logger,
+            f"Downloaded {len(applications)} app registrations, "
+            f"{len(full_sps)} service principals, "
+            f"{sum(len(v) for v in oauth2_consents.values())} delegated permissions, "
+            f"{sum(len(v) for v in app_role_assignments.values())} application permissions"
         )
 
         # Phase 1b: collect owners in parallel
-        logger.info(f"[Task {task_id}] Phase 1b: Collecting owners for {len(applications)} apps")
         self.update_progress(task_id, "downloading_owners", 18, "Collecting application owners")
 
         owners_by_object_id = await self._collect_owners_parallel(task_id, connector, applications)
-        logger.info(f"[Task {task_id}] Owner data collected for {len(owners_by_object_id)} apps")
+        log_event(logger, f"Read the owners of {len(owners_by_object_id)} app registrations")
         self.update_progress(task_id, "downloaded", 25, "All data downloaded")
 
         # ── Phase 2: Build consent maps ───────────────────────────────────
-        logger.info(f"[Task {task_id}] Phase 2: Building consent maps")
         self.update_progress(task_id, "combining", 30, "Building consent maps")
 
         ms_graph_sp_id = "00000003-0000-0000-c000-000000000000"
@@ -211,7 +210,6 @@ class FullEntraPollTask(PlatformTask):
         self.update_progress(task_id, "transformed", 40, "Data transformation complete")
 
         # ── Phase 3: Persist to Neo4j ─────────────────────────────────────
-        logger.info(f"[Task {task_id}] Phase 3: Persisting to Neo4j")
         self.update_progress(task_id, "persisting", 50, "Persisting data to Neo4j")
 
         # 3.0 Tenant scope boundary
@@ -223,7 +221,7 @@ class FullEntraPollTask(PlatformTask):
         # 3.1 Service principal nodes (:Identity)
         sp_list = list(full_sps.values())
         sp_count = await batch_service.create_service_principal_nodes_batch(sp_list, platform_context)
-        logger.info(f"[Task {task_id}] SPs: {sp_count}")
+        log_event(logger, f"Wrote {sp_count} service principals")
         self.update_progress(task_id, "persisting_sps", 58, "SP nodes written")
 
         # 3.2 App registrations (the definitions), workload Persona anchors, and the
@@ -267,14 +265,9 @@ class FullEntraPollTask(PlatformTask):
         realizes_count = await batch_service.create_realizes_relationships_batch(
             application_app_ids, platform_context
         )
-        logger.info(
-            f"[Task {task_id}] AppRegs: {app_reg_count}, workload Personas: {workload_count}, "
-            f"HAS_IDENTITY: {workload_identity_count}, HAS_REGISTRATION: {has_reg_count}, "
-            f"REALIZES: {realizes_count}"
-        )
+        log_event(logger, f"Wrote {app_reg_count} app registrations and {workload_count} workload identities")
 
         # 3.4 Permission catalog + requested (on AppReg) vs granted (on SP) edges
-        logger.info(f"[Task {task_id}] 3.4: Processing permissions")
         self.update_progress(task_id, "processing_permissions", 62, "Processing permissions")
 
         processor = EntraIdProcessor(
@@ -315,7 +308,10 @@ class FullEntraPollTask(PlatformTask):
                         api_name = resolved.api_name
                         api_app_id = resolved.api_app_id
                     except Exception as e:
-                        logger.warning(f"[Task {task_id}] Cannot resolve permission {permission_id}: {e}")
+                        logger.warning(
+                            f"[Task {task_id}] Cannot resolve permission {permission_id}: {e}",
+                            extra={"security_event": f"Could not resolve permission {permission_id}: {type(e).__name__}"},
+                        )
                         permission_name = f"Unknown:{permission_id[:8]}"
                         permission_type = "Application" if permission_type_raw == "Role" else "Delegated"
                         description = f"Permission {permission_id}"
@@ -375,14 +371,12 @@ class FullEntraPollTask(PlatformTask):
         defined_count = await batch_service.create_defined_by_relationships_batch(
             defined_edges, platform_context
         )
-        logger.info(
-            f"[Task {task_id}] Permissions: {perm_count} nodes, {requests_count} requested, "
-            f"{granted_count} granted, {defined_count} defined-by"
+        log_event(
+            logger, f"Wrote {perm_count} permissions: {requests_count} requested and {granted_count} granted"
         )
         self.update_progress(task_id, "permissions_complete", 80, "Permissions written")
 
         # 3.5 Credentials (certificates + secrets) anchored on the AppRegistration
-        logger.info(f"[Task {task_id}] 3.5: Processing credentials")
         self.update_progress(task_id, "processing_credentials", 80, "Processing credentials")
 
         certificates = []
@@ -410,7 +404,7 @@ class FullEntraPollTask(PlatformTask):
         cred_rel_count = await batch_service.create_credential_relationships_batch(
             cert_edges, secret_edges, platform_context
         )
-        logger.info(f"[Task {task_id}] Certs: {cert_count}, Secrets: {secret_count}, HAS_CREDENTIAL: {cred_rel_count}")
+        log_event(logger, f"Wrote {cert_count} certificates and {secret_count} client secrets")
         self.update_progress(task_id, "credentials_complete", 84, "Credentials written")
 
         # Both collections arrive whole or the poll fails, so anything this poll did
@@ -421,7 +415,6 @@ class FullEntraPollTask(PlatformTask):
                 batch_service.sweep_stale_applications, writes_started, platform_context)
 
         # 3.6 Owners: users + groups + person Personas + HAS_IDENTITY + OWNED_BY
-        logger.info(f"[Task {task_id}] 3.6: Processing owners")
         self.update_progress(task_id, "processing_owners", 84, "Processing owners")
 
         seen_user_ids: Set[str] = set()
@@ -464,9 +457,8 @@ class FullEntraPollTask(PlatformTask):
             snapshots, platform_context
         )
 
-        logger.info(
-            f"[Task {task_id}] Owners: {user_count} users, {group_count} groups, "
-            f"{person_count} person Personas, {person_identity_count} HAS_IDENTITY, {owner_rel_count} OWNED_BY"
+        log_event(
+            logger, f"Wrote {owner_rel_count} ownerships by {user_count} users and {group_count} groups"
         )
 
         # 3.6b Full directory sync (opt-in via platform config). Streams the WHOLE
@@ -517,7 +509,7 @@ class FullEntraPollTask(PlatformTask):
                 try:
                     correlate(get_neo4j(), azure.id, platform_id, azure.config["managed_identities"])
                 except Exception:
-                    logger.warning("Azure correlation deferred for platform %s", azure.id)
+                    log_event(logger, f"Azure linking deferred for platform {azure.id}", logging.WARNING)
 
         result = {
             "status": "success",
@@ -712,7 +704,10 @@ class FullEntraPollTask(PlatformTask):
                 try:
                     return obj_id, await connector.get_application_owners(obj_id)
                 except Exception as e:
-                    logger.warning(f"[Task {task_id}] Owner fetch failed for app {obj_id}: {e}")
+                    logger.warning(
+                        f"[Task {task_id}] Owner fetch failed for app {obj_id}: {e}",
+                        extra={"security_event": f"Could not read the owners of app {obj_id}: {type(e).__name__}"},
+                    )
                     return obj_id, None
 
         results = await asyncio.gather(*[fetch(app) for app in applications], return_exceptions=True)

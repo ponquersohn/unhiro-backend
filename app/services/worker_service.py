@@ -1,13 +1,30 @@
-"""Service for worker management and monitoring operations."""
+"""Workers: who is online, what they run, and forgetting the ones that are gone.
+
+A worker is ephemeral. Every restart or new pod is a new process, so:
+
+- a worker that stops cleanly removes itself (`worker_monitor`);
+- a worker that starts replaces earlier records with the same node name;
+- a worker that vanished is shown as offline, then removed after
+  `WORKER_OFFLINE_RETENTION_MINUTES` together with a failure mark on any run it
+  left behind. Without that mark the run would block its task forever.
+"""
 
 import logging
-from datetime import datetime, timezone
-from typing import List, Optional, Tuple
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, List, Optional, Tuple
 
+from app.core.config import settings
+from app.models.db.platform import Platform
+from app.models.db.task import Task
+from app.models.db.task_execution import TaskExecution
 from app.models.db.worker import Worker
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 logger = logging.getLogger(__name__)
+
+# Heartbeats arrive every 30 seconds.
+OFFLINE_AFTER = timedelta(minutes=2)
 
 
 class WorkerService:
@@ -22,66 +39,85 @@ class WorkerService:
         limit: int = 50,
         status: Optional[str] = None,
         hostname: Optional[str] = None,
-    ) -> Tuple[List[Worker], int]:
-        """
-        List workers with optional filtering and pagination.
-
-        Args:
-            skip: Number of records to skip (for pagination)
-            limit: Maximum number of records to return
-            status: Filter by worker status (online, offline, draining)
-            hostname: Filter by hostname (partial match)
-
-        Returns:
-            Tuple of (workers list, total count)
-        """
+    ) -> Tuple[List[Dict[str, Any]], int]:
+        """Workers with their current runs and lifetime counts, and the total."""
+        self.prune()
         query = self.db.query(Worker)
-
-        # Apply filters
         if status:
             query = query.filter(Worker.status == status)
-
         if hostname:
             query = query.filter(Worker.hostname.ilike(f"%{hostname}%"))
-
-        # Mark workers offline if no heartbeat in last 2 minutes
-        self._update_offline_status()
-
-        # Count total before pagination
         total = query.count()
+        workers = (
+            query.order_by(Worker.status.desc(), Worker.registered_at.desc()).offset(skip).limit(limit).all()
+        )
+        return self._describe(workers), total
 
-        # Apply pagination and ordering
-        workers = query.order_by(Worker.last_heartbeat.desc()).offset(skip).limit(limit).all()
+    def prune(self, now: Optional[datetime] = None) -> int:
+        """Mark silent workers offline and remove those gone past the retention time."""
+        from app.services.task_execution_service import TaskExecutionService
 
-        return workers, total
-
-    def get_worker(self, worker_id: str) -> Optional[Worker]:
-        """
-        Get a specific worker by ID.
-
-        Args:
-            worker_id: Worker ID (hostname@pid format)
-
-        Returns:
-            Worker object or None if not found
-        """
-        return self.db.query(Worker).filter(Worker.worker_id == worker_id).first()
-
-    def _update_offline_status(self) -> None:
-        """
-        Update worker status to offline if no heartbeat in last 2 minutes.
-
-        This is called on every list operation to keep status current.
-        """
-        now = datetime.now(timezone.utc)
-        # Get all non-offline workers and check their heartbeat in Python
-        workers = self.db.query(Worker).filter(Worker.status != "offline").all()
-
-        updated = False
-        for worker in workers:
-            if (now - worker.last_heartbeat).total_seconds() > 120:
-                worker.status = "offline"
-                updated = True
-
-        if updated:
+        now = now or datetime.now(timezone.utc)
+        self.db.query(Worker).filter(
+            Worker.status != "offline", Worker.last_heartbeat < now - OFFLINE_AFTER
+        ).update({"status": "offline"}, synchronize_session=False)
+        expired = (
+            self.db.query(Worker)
+            .filter(
+                Worker.status == "offline",
+                Worker.last_heartbeat < now - timedelta(minutes=settings.WORKER_OFFLINE_RETENTION_MINUTES),
+            )
+            .all()
+        )
+        if not expired:
             self.db.commit()
+            return 0
+        names = {w.name for w in expired if w.name}
+        # A bulk delete, because every worker prunes and may get here first.
+        self.db.query(Worker).filter(
+            Worker.worker_id.in_([w.worker_id for w in expired])
+        ).delete(synchronize_session=False)
+        self.db.commit()
+        for name in names:
+            if not self.db.query(Worker).filter(Worker.name == name).first():
+                TaskExecutionService.reap_orphaned(name, self.db, "Worker was lost before the task finished")
+        return len(expired)
+
+    def _describe(self, workers: List[Worker]) -> List[Dict[str, Any]]:
+        names = [w.name for w in workers if w.name]
+        counts: Dict[str, Dict[str, int]] = {}
+        for name, state, count in (
+            self.db.query(TaskExecution.worker_id, TaskExecution.state, func.count())
+            .filter(TaskExecution.worker_id.in_(names))
+            .group_by(TaskExecution.worker_id, TaskExecution.state)
+        ):
+            counts.setdefault(name, {})[state] = count
+        running: Dict[str, List[Dict[str, Any]]] = {}
+        for run, task, platform in (
+            self.db.query(TaskExecution, Task, Platform)
+            .join(Task, Task.id == TaskExecution.task_id)
+            .join(Platform, Platform.id == Task.platform_id)
+            .filter(TaskExecution.worker_id.in_(names), TaskExecution.state == "STARTED")
+            .order_by(TaskExecution.id)
+        ):
+            details = run.details or {}
+            running.setdefault(run.worker_id, []).append({
+                "id": run.id,
+                "task_id": task.id,
+                "task_definition_name": task.task_definition_name,
+                "platform_name": platform.display_name,
+                "started_at": run.started_at,
+                "progress": details.get("progress"),
+            })
+        return [
+            {
+                **{c.name: getattr(w, c.name) for c in Worker.__table__.columns},
+                "total_tasks_executed": sum(
+                    n for state, n in counts.get(w.name, {}).items() if state != "STARTED"
+                ),
+                "total_tasks_failed": counts.get(w.name, {}).get("FAILURE", 0)
+                + counts.get(w.name, {}).get("TIMEOUT", 0),
+                "running": running.get(w.name, []),
+            }
+            for w in workers
+        ]
