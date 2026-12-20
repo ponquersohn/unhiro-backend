@@ -6,6 +6,7 @@ from app.models.db.credential import Credential
 from app.models.db.permission_risk_statement import PermissionRiskStatement
 from app.models.db.platform import Platform
 from app.models.db.risk_evaluation_run import RiskEvaluationRun
+from app.models.db.risk_snapshot import RiskSnapshot, RiskSnapshotObject
 from app.models.db.rule_definition import RuleDefinition
 from app.models.db.task import Task
 from app.models.db.task_execution import TaskExecution
@@ -18,6 +19,8 @@ __all__ = [
     "PermissionRiskStatement",
     "Platform",
     "RiskEvaluationRun",
+    "RiskSnapshot",
+    "RiskSnapshotObject",
     "RuleDefinition",
     "Task",
     "TaskExecution",

@@ -146,10 +146,10 @@ RETURN
 
 DETAIL_QUERY_PERSON = """
 MATCH (p:Persona {id: $entity_id, kind: 'person'})
-OPTIONAL MATCH (p)-[:HAS_IDENTITY]->(u:EntraIDUser)
+OPTIONAL MATCH (p)-[:HAS_IDENTITY]->(u:EntraIDUser|ADUser)
 RETURN [] AS owners, [] AS secrets, [] AS certificates, [] AS permissions,
        collect(DISTINCT u { object_id: u.object_id, display_name: u.display_name,
-                            service_principal_type: u.user_type, account_enabled: u.account_enabled,
+                            service_principal_type: coalesce(u.user_type, CASE WHEN u:ADUser THEN 'Active Directory' END), account_enabled: u.account_enabled,
                             source_tenant_id: u.source_tenant_id,
                             source_platform_id: u.source_platform_id,
                             app_owner_organization_id: u.user_principal_name }) AS sp_list,

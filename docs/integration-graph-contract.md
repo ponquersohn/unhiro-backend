@@ -102,8 +102,13 @@ API a record came from is the latent bug the model removes.)
 3. `nodes.py` — concrete nodes; `:Identity` on accounts, `:Credential` on secrets,
    `:Scope:CloudAccount` on the boundary.
 4. `<name>_batch_service.py` — bulk MERGE writers, stamping mixin labels.
-5. Poll task — collect → upsert nodes → create `Persona`s → `HAS_IDENTITY` →
-   native edges → `CONTAINS` scope tree.
+5. Poll task — collect → upsert nodes → native edges → `CONTAINS` scope tree. Write only
+   this platform's objects and the edges between them. **Anything that needs a second
+   platform, including a person `Persona`, belongs to the link run** (`app/services/linking.py`):
+   store the raw match values (email, UPN, SID, foreign object ID) on your nodes and add the
+   matching there. It runs after every successful poll and is followed by the risk
+   evaluation; `PlatformTask.on_success` asks for it. Workload `Persona`s keyed by your own
+   app ID are still written by the poll.
 6. `app/db/neo4j.py` — unique constraints + indexes for new native labels. **Do not**
    add per-label risk/credential indexes — the shared `:RiskObject` / `:Credential`
    indexes already exist.

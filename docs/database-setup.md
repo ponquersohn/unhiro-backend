@@ -26,3 +26,19 @@ kubectl wait --for=condition=complete job/<created-job-name> --timeout=300s
 Use the Job name returned by `kubectl create` in the wait command. Check its
 logs if it fails. Do not run this as an init container on every API replica:
 replicas can start concurrently and race while applying schema changes.
+
+## After an upgrade
+
+`GET /risk/export` answers 409 until the first risk evaluation of the new version has
+finished. Run **Link platforms** under Settings → Tasks, which also starts an evaluation,
+or wait for the next pull.
+
+## Going back to an earlier version
+
+Earlier versions cannot list tasks they do not know: the Tasks page fails. v0.0.4 and
+older do not know **Link platforms**. After going back, remove it; the next upgrade
+creates it again:
+
+```sql
+DELETE FROM tasks WHERE task_definition_name = 'app.integrations.system.tasks.LinkTask';
+```

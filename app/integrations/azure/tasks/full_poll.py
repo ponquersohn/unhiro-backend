@@ -33,10 +33,13 @@ class FullAzurePollTask(PlatformTask):
     before_start = BaseTask.before_start
 
     def on_success(self, retval, task_id, args, kwargs):
-        if retval.get("evaluate"):
-            super().on_success(retval, task_id, args, kwargs)
-        else:
+        if retval.get("probe"):
             BaseTask.on_success(self, retval, task_id, args, kwargs)
+        else:
+            super().on_success(retval, task_id, args, kwargs)
+
+    def scope_after(self, retval):
+        return self.evaluation_scope if retval.get("evaluate") else None
 
     def run(
         self,
@@ -356,9 +359,9 @@ class FullAzurePollTask(PlatformTask):
                 {"p": p, "scan": scan},
             )
             self.update_progress(
-                self.request.id, "correlation", 92, "Linking Entra principals"
+                self.request.id, "correlation", 92, "Connecting resources and assignments"
             )
-            correlate(graph, p, cfg["linked_platform_id"], cfg["managed_identities"])
+            correlate(graph, p)
             from ..services.role_grants import classify
 
             self.update_progress(
@@ -375,5 +378,6 @@ class FullAzurePollTask(PlatformTask):
             "hierarchy": hierarchy,
             "dataset_errors": dataset_errors,
             "scan": scan,
+            "probe": probe,
             "evaluate": not probe and cfg["automatic_risk"],
         }

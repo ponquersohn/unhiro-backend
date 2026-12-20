@@ -63,32 +63,23 @@ class PlatformTask(BaseTask):
     def run(self, platform_id: int, *args, **kwargs):
         pass
 
+    def scope_after(self, retval) -> Optional[str]:
+        """Risk evaluation wanted after this run; None for none."""
+        return self.evaluation_scope
+
     def on_success(self, retval, task_id, args, kwargs):
-        """On successful scan completion, auto-queue a risk evaluation so
-        findings reflect the freshly-scanned graph.
+        """Connect the new data with the other platforms; a risk evaluation follows.
 
-        Best-effort: the scan's own TaskExecution is marked SUCCESS by
-        super() first, and any failure here is logged but never propagated,
-        so the scan never fails because of the risk trigger."""
+        The run itself is already marked SUCCESS, and stays so if this fails."""
         super().on_success(retval, task_id, args, kwargs)
-        try:
-            from app.db.postgres import SessionLocal
-            from app.services.risk_service import enqueue_evaluation
+        from app.db.postgres import SessionLocal
+        from app.services import linking
 
-            db = SessionLocal()
-            try:
-                platform_id = args[0] if args else None
-                run = enqueue_evaluation(
-                    db, scope=self.evaluation_scope, triggered_by=platform_id, skip_if_active=True
-                )
-                if run is None:
-                    logger.info(f"[{self.name}] risk eval already running; skipped auto-trigger")
-                else:
-                    logger.info(f"[{self.name}] auto-queued risk eval run={run.id}")
-            finally:
-                db.close()
+        try:
+            with SessionLocal() as db:
+                linking.request(db, self.scope_after(retval))
         except Exception as e:
-            logger.error(f"[{self.name}] failed to auto-trigger risk eval: {e}")
+            logger.error(f"[{self.name}] could not queue linking: {e}")
 
     def before_start(self, task_id, args, kwargs):
         """Hook before task starts.

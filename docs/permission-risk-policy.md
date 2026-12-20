@@ -64,6 +64,18 @@ Built-in persona rollups wait for native rules and removal of stale findings.
 Single-property entity-ID lookup indexes support finding writes alongside the
 existing tenant-aware composite uniqueness constraints.
 
+## Consistent risk state
+
+Only an evaluation changes risk. Pulls and linking leave levels and findings of the
+objects they keep alone, but they do remove deleted objects, and an evaluation replaces
+findings rule by rule. The graph is therefore never the source for an export. A finished
+evaluation copies its result to Postgres in one transaction (`app/services/risk_snapshot.py`);
+`GET /risk/export?format=jsonl|csv` reads that copy and `GET /risk/snapshot` says which
+evaluation it is. An evaluation that overlapped a pull or a link run is not published,
+because it saw part of the changes; another one follows when the graph is quiet.
+
+Table exports on the inventory pages read the live graph and do not have this guarantee.
+
 ## Deploying permission catalog changes
 
 The backend wheel includes the definitions indexed by `app/services/known_permissions.py`.

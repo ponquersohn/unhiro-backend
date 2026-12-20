@@ -1,7 +1,6 @@
 """Stage bounded writes, then atomically publish an entire consent snapshot."""
 
 import logging
-from app.integrations.entraid.person import LINK_PERSON, person_key
 
 logger = logging.getLogger(__name__)
 BATCH_SIZE = 1000
@@ -53,10 +52,8 @@ def publish_consent(neo4j, platform, tenant, snapshot, grants, scopes, users, ro
                 """UNWIND $rows AS row
                 MERGE (u:EntraIDUser {object_id:row.id,source_platform_id:$platform})
                 SET u:Identity,u.display_name=coalesce(row.display_name,u.display_name),
-                    u.user_principal_name=coalesce(row.upn,u.user_principal_name)
-                WITH u,row.person_key AS personKey,false AS authoritative
-                """ + LINK_PERSON,
-                {"rows": [dict(row, person_key=person_key(row)) for row in batch], "platform": platform},
+                    u.user_principal_name=coalesce(row.upn,u.user_principal_name)""",
+                {"rows": batch, "platform": platform},
             )
         for batch in chunks(grants):
             neo4j.execute_write(
@@ -79,8 +76,13 @@ def publish_consent(neo4j, platform, tenant, snapshot, grants, scopes, users, ro
                 """UNWIND $rows AS row
                 MATCH (g:EntraIDDelegatedGrant {grant_id:row.grant_id,source_platform_id:$platform,snapshot_id:$snapshot})
                 MATCH (p:EntraIDOAuthScope {permission_id:row.permission_id})
-                MERGE (g)-[:GRANTS_SCOPE]->(p)""",
-                {**common, "rows": batch},
+                MERGE (g)-[r:GRANTS_SCOPE]->(p)
+                WITH g,r,p
+                // Risk stays what the last evaluation said until the next one.
+                OPTIONAL MATCH (:EntraIDDelegatedGrant {grant_id:g.grant_id,source_platform_id:$platform,snapshot_id:$base})
+                    -[previous:GRANTS_SCOPE]->(p)
+                SET r += coalesce(properties(previous),{})""",
+                {**common, "rows": batch, "base": base["grants"]},
             )
         if roles_complete:
             stage_roles(neo4j, roles, platform, snapshot)
@@ -106,8 +108,7 @@ def publish_consent(neo4j, platform, tenant, snapshot, grants, scopes, users, ro
                     """MATCH (s:EntraIDServicePrincipal {source_platform_id:$platform})-[:HAS_DELEGATED_GRANT]->(g:EntraIDDelegatedGrant {snapshot_id:$snapshot})-[:GRANTS_SCOPE]->(p)
                     WITH DISTINCT s,p
                     MERGE (s)-[r:GRANTED_SCOPE]->(p)
-                    SET r.source_platform_id=$platform,r.last_seen_at=datetime(),r.consent_snapshot_id=$snapshot,
-                        r.effective_risk_level=null,r.delegation_context_known=false""",
+                    SET r.source_platform_id=$platform,r.last_seen_at=datetime(),r.consent_snapshot_id=$snapshot""",
                     **common,
                 ).consume()
                 tx.run(

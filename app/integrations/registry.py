@@ -12,10 +12,11 @@ from app.integrations.system.definition import SystemDefinition
 
 logger = logging.getLogger(__name__)
 
+from app.integrations.active_directory.definition import ActiveDirectoryDefinition
 from app.integrations.azure.definition import AzureDefinition
 from app.integrations.cyera.definition import CyeraDefinition
 
-all_platforms = [SystemDefinition, EntraIdDefinition, AzureDefinition, CyeraDefinition]
+all_platforms = [SystemDefinition, EntraIdDefinition, AzureDefinition, CyeraDefinition, ActiveDirectoryDefinition]
 
 
 class PlatformRegistry:

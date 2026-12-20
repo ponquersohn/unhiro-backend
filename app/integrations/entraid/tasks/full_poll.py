@@ -475,10 +475,10 @@ class FullEntraPollTask(PlatformTask):
             directory_summary = await self._sync_directory(
                 task_id, connector, batch_service, platform_context, scan_id, sync_memberships
             )
-            from app.integrations.entraid.services.guest_links import link_guests
+            from app.integrations.entraid.services.guest_links import collect_homes
 
-            self.update_progress(task_id, "linking_guests", 94, "Linking external accounts to their home accounts")
-            directory_summary["guest_links"] = await link_guests(connector, neo4j_service.conn, platform_id)
+            self.update_progress(task_id, "reading_guests", 94, "Reading the home accounts of external users")
+            directory_summary["guest_homes"] = await collect_homes(connector, neo4j_service.conn, platform_id)
 
         from app.integrations.entraid.services.delegation_sync import sync_delegations
         self.update_progress(task_id, "delegated_consent", 94, "Reconciling delegated consent")
@@ -486,30 +486,12 @@ class FullEntraPollTask(PlatformTask):
             connector, neo4j_service.conn, platform_context, grants=resources['delegated_grants']
         )
 
-        from app.services.identity_inventory import refresh_identity_names
-
-        self.update_progress(task_id, "identity_names", 94, "Refreshing identity names")
-        refresh_identity_names(neo4j_service.conn)
-
         # 3.7 Scope tree: CONTAINS edges from the tenant to everything it scopes
         self.update_progress(task_id, "scope_links", 94, "Updating tenant links")
         contains_count = await batch_service.create_contains_relationships_batch(platform_context)
         logger.info(f"[Task {task_id}] CONTAINS: {contains_count}")
 
         self.update_progress(task_id, "finalizing", 95, "Finalizing")
-
-        from app.integrations.azure.neo4j_batch_service import correlate
-
-        for azure in db.query(Platform).filter_by(platform_type="azure", enabled=True):
-            if (
-                azure.config.get("linked_platform_id") == platform_id
-                and tenant_id
-                and azure.config["tenant_id"] == tenant_id.lower()
-            ):
-                try:
-                    correlate(get_neo4j(), azure.id, platform_id, azure.config["managed_identities"])
-                except Exception:
-                    log_event(logger, f"Azure linking deferred for platform {azure.id}", logging.WARNING)
 
         result = {
             "status": "success",

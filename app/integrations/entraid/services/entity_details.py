@@ -15,7 +15,14 @@ SPECS = {
     "roles": ("EntraIDDirectoryRoleAssignment", "assignment_id", "Directory role assignment"),
     "tenants": ("EntraIDTenant", "tenant_id", "Tenant"),
     "personas": ("Persona", "id", "Identity"),
+    "directory": ("ADObject", "object_id", "Active Directory object"),
     "objects": ("", "", "Object"),
+}
+DIRECTORY_TYPES = {
+    "user": "AD user", "computer": "AD computer", "group": "AD group", "service_account": "AD managed service account",
+    "domain": "AD domain", "ou": "AD organizational unit", "container": "AD container", "builtin": "AD container",
+    "gpo": "AD group policy", "external": "AD external principal", "certificate_template": "Certificate template",
+    "certificate_authority": "Certificate authority", "certificate_store": "Certificate store",
 }
 LABEL_KINDS = {label: kind for kind, (labels, _, _) in SPECS.items() for label in labels.split("|") if label}
 RELATION_LABELS = {
@@ -34,7 +41,16 @@ RELATION_LABELS = {
     "HAS_DIRECTORY_ROLE": ("Directory roles", "Assigned user"),
     "DEFINED_BY": ("Resource API", "Exposed permissions"),
     "MEMBER_OF": ("Member of", "Members"),
-    "CONTAINS": ("Scoped objects", "Tenant"),
+    "CONTAINS": ("Contains", "Contained in"),
+    "HAS_AD_RIGHT": ("Rights on objects", "Principals with rights"),
+    "HAS_INHERITABLE_AD_RIGHT": ("Rights on everything below", "Principals with rights on what is below"),
+    "APPLIES_POLICY_TO": ("Applies to", "Group policies"),
+    "TRUSTS": ("Trusts", "Trusted by"),
+    "ALLOWED_TO_DELEGATE": ("Can impersonate users to", "Accounts allowed to delegate here"),
+    "ALLOWED_TO_ACT": ("Can impersonate users on", "Accounts allowed to act here"),
+    "CAN_READ_PASSWORD": ("Can read password of", "Can read this password"),
+    "HAS_SID_HISTORY": ("Former identities", "Carried as a former identity by"),
+    "PUBLISHED_BY": ("Issued by", "Published templates"),
 }
 
 
@@ -86,7 +102,7 @@ def reference(raw):
         "kind": kind,
         "id": id,
         "name": str(name),
-        "type_label": SPECS[kind][2],
+        "type_label": DIRECTORY_TYPES.get(props.get("object_type"), SPECS[kind][2]) if kind == "directory" else SPECS[kind][2],
         "platform_id": props.get("source_platform_id"),
         "risk_level": props.get("risk_level"),
         "subtitle": props.get("user_principal_name") or props.get("app_id") or props.get("permission_type") or id,
@@ -379,7 +395,7 @@ def entity_details(neo, kind, id, platform_id=None):
     identities = []
     if kind == "personas":
         identities = [entity]
-    elif kind in ("apps", "users", "service-principals"):
+    elif kind in ("apps", "users", "service-principals", "directory"):
         identities = [
             reference(row["node"])
             for row in neo.execute_query(

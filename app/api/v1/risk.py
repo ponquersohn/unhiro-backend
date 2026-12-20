@@ -6,7 +6,7 @@ from typing import Literal, Any, Dict, List, Optional
 from app.api.common import PaginatedResponse, PaginationParams, query_error_message
 from app.api.inventory_query import InventoryGridParams
 from app.db.neo4j import get_neo4j
-from app.db.postgres import get_db
+from app.db.postgres import engine, get_db
 from app.db.seed_rules import differs_from_seed
 from app.models.db.risk_evaluation_run import RiskEvaluationRun
 from app.models.db.rule_definition import RuleDefinition
@@ -24,7 +24,9 @@ from app.services.risk_service import (
     RuleService,
     enqueue_evaluation,
 )
+from app.services import risk_snapshot
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 logger = logging.getLogger(__name__)
@@ -392,6 +394,29 @@ def get_run(run_id: str, db=Depends(get_db)):
     if not run:
         raise HTTPException(status_code=404, detail="Run not found")
     return _run_to_response(run)
+
+
+@router.get("/risk/snapshot")
+def published_snapshot(db=Depends(get_db)):
+    """Which evaluation the export describes; null before the first one."""
+    snapshot = risk_snapshot.current(db)
+    return snapshot and {c.name: getattr(snapshot, c.name) for c in snapshot.__table__.columns}
+
+
+@router.get("/risk/export")
+def export_risk(format: Literal["jsonl", "csv"] = "jsonl"):
+    """Every scored object with its findings, exactly as the last complete evaluation
+    left them, whatever pulls or evaluations are doing now."""
+    result = risk_snapshot.export(engine, format)
+    if result is None:
+        raise HTTPException(status_code=409, detail="No risk evaluation has been published yet")
+    snapshot, chunks = result
+    name = f"risk-{snapshot.evaluated_at:%Y%m%d-%H%M}.{format}"
+    return StreamingResponse(
+        chunks,
+        media_type="text/csv" if format == "csv" else "application/x-ndjson",
+        headers={"Content-Disposition": f'attachment; filename="{name}"', "X-Risk-Run": snapshot.run_id},
+    )
 
 
 # ── Findings endpoints ─────────────────────────────────────────────────────

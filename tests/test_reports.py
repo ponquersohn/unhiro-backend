@@ -2,7 +2,7 @@ from unittest import TestCase
 
 from fastapi import HTTPException
 
-from app.api.v1.reports import CREDENTIAL, EXEC, population, summarize
+from app.api.v1.reports import CREDENTIAL, EXEC, KEY_VAULT, population, summarize
 
 
 class ReportsTest(TestCase):
@@ -39,3 +39,17 @@ class ReportsTest(TestCase):
                        risk_recorded="no", sources_recorded="no")]
         self.assertEqual(summarize("identity-landscape", groups)["metrics"]["Risk + radius assessed"], 0)
         self.assertEqual(summarize("risk-anatomy", groups)["metrics"]["Both sources assessed"], 0)
+
+    def test_key_vault_access(self):
+        groups = [dict(n=2, kind="application", level="control", reach="management group", via="direct"),
+                  dict(n=3, kind="managed identity", level="control", reach="vault", via="direct"),
+                  dict(n=5, kind="application", level="read secrets", reach="vault", via="group"),
+                  dict(n=7, kind="application", level="keys only", reach="vault", via="direct")]
+        result = summarize(KEY_VAULT, groups)
+        self.assertEqual(list(result["metrics"].values()), [17, 5, 2, 5])
+        self.assertEqual(len(result["findings"]), 3)
+        self.assertEqual(len(summarize(KEY_VAULT, groups[3:])["findings"]), 0)
+        self.assertFalse(summarize(KEY_VAULT, [])["findings"])
+        query, _, filters = population(KEY_VAULT, {"level": "control", "reach": "vault", "risk": "high"})
+        self.assertIn(" WHERE level = $level AND reach = $reach", query)
+        self.assertEqual(filters, {"level": "control", "reach": "vault"})

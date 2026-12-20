@@ -32,4 +32,4 @@ Access is not stored per person or resource. Each poll records what a role allow
 
 Roles that can be activated through Privileged Identity Management are collected as assignments with `eligible: true`. Eligible assignments and assignments with a condition give Potential access; others give Confirmed access. A tenant without the PIM licence shows the dataset as unavailable and is otherwise unaffected.
 
-The Azure risk evaluation reuses the latest Entra findings and updates affected entities and personas. Azure rules with explicit rule dependencies trigger a full evaluation. After directory changes, refresh the linked Entra data and rerun Azure collection to update the authorization assessment.
+The Azure risk evaluation reuses the latest Entra findings and updates affected entities and personas. Azure rules with explicit rule dependencies trigger a full evaluation. Assignments, access policies and managed identities are connected to Entra accounts by the link run that follows every collection of either side (`link_principals`).

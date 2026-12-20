@@ -18,7 +18,6 @@ Graph shape (see docs/identity-graph-model.md):
 """
 
 import logging
-from app.integrations.entraid.person import LINK_PERSON, person_key
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Set
 
@@ -249,7 +248,7 @@ class Neo4jBatchService:
             # Present but empty means the directory cleared it: a null removes the
             # property. Owner records lack these keys and leave them alone.
             props.update({name: u[name] for name in USER_DIRECTORY_FIELDS if name in u})
-            nodes.append({"props": props, "key": person_key(u)})
+            nodes.append({"props": props})
 
         query = f"""
         UNWIND $nodes AS row
@@ -260,11 +259,9 @@ class Neo4jBatchService:
             u.last_seen_at = datetime()
         WITH row, u, CASE WHEN u.created_at IS NULL THEN true ELSE false END AS is_new
         SET u.created_at = CASE WHEN is_new THEN datetime() ELSE u.created_at END
-        WITH u, row.key AS personKey, $directory AS authoritative
-        {LINK_PERSON}
         RETURN count(u) AS count
         """
-        count = self._run_count_chunked(query, nodes, chunk_size=10_000, extra_params={"directory": bool(scan_marker)})
+        count = self._run_count_chunked(query, nodes, chunk_size=10_000)
         logger.info(f"Created/updated {count} user nodes")
         return count
 
@@ -795,11 +792,6 @@ class Neo4jBatchService:
                     MATCH (n:{label} {{source_platform_id: $platform_id}}) WHERE {stale}
                     CALL {{ WITH n DETACH DELETE n }} IN TRANSACTIONS OF 10000 ROWS""", params).consume()
                 deleted[label] = summary.counters.nodes_deleted
-            # People whose last account is gone keep nothing but an empty Persona.
-            summary = session.run("""
-                MATCH (p:Persona {kind: 'person'}) WHERE NOT (p)--()
-                CALL { WITH p DELETE p } IN TRANSACTIONS OF 10000 ROWS""").consume()
-            deleted["Persona"] = summary.counters.nodes_deleted
         logger.info(f"Stale-swept directory nodes: {deleted}")
         return deleted
 

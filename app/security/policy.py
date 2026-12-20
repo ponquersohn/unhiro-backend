@@ -45,6 +45,8 @@ POLICY = {
     "GET /risk/entities/{entity_id}/findings": "risk.view",
     "GET /risk/findings": "risk.view",
     "GET /risk/summary": "risk.view",
+    "GET /risk/snapshot": "risk.view",
+    "GET /risk/export": "risk.view",
     "GET /risk/permission-facts": "permission_risk.view",
     "GET /risk/permission-statements": "permission_risk.view",
     "GET /risk/permission-statements/{statement_id}": "permission_risk.view",
@@ -109,6 +111,8 @@ POLICY = {
     "GET /azure/principals/{principal}/access": "inventory.view azure.inventory.view",
     "GET /azure/resources/{uid}/access": "inventory.view azure.inventory.view",
     "GET /azure/access/explain": "inventory.view azure.inventory.view",
+    "GET /active-directory/overview": "inventory.view active_directory.inventory.view",
+    "GET /active-directory/objects": "inventory.view active_directory.inventory.view",
     "GET /": "system.diagnostics.view",
 }
 POLICY.update(

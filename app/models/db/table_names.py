@@ -28,5 +28,7 @@ TABLE_CREDENTIALS = "credentials"
 # Risk engine
 TABLE_RULE_DEFINITIONS = "rule_definitions"
 TABLE_RISK_EVALUATION_RUNS = "risk_evaluation_runs"
+TABLE_RISK_SNAPSHOT = "risk_snapshot"
+TABLE_RISK_SNAPSHOT_OBJECTS = "risk_snapshot_objects"
 TABLE_PERMISSION_RISK_STATEMENTS = "permission_risk_statements"
 TABLE_BLAST_RADIUS_RULES = "blast_radius_rules"

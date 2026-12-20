@@ -243,8 +243,16 @@ def publish(graph, p, sub, dataset, scan, items):
     return len(rows)
 
 
-def correlate(graph, p, linked, managed=True):
-    args = {"p": p, "linked": linked}
+def in_batches(graph, source, variables, write, **params):
+    # Auto-commit is required for CALL IN TRANSACTIONS. Consume the result so
+    # a failed batch cannot silently advance to the authorization stage.
+    with graph.get_session() as session:
+        session.run(f"{source} CALL {{ WITH {variables} {write} }} IN TRANSACTIONS OF 2000 ROWS", **params).consume()
+
+
+def correlate(graph, p):
+    """Connect the Azure objects of this platform with each other."""
+    args = {"p": p}
     scopes = graph.execute_query(
         """MATCH (a:AzureRoleAssignment {source_platform_id:$p})
     WHERE a.scope STARTS WITH '/subscriptions/' RETURN DISTINCT a.scope AS arm""",
@@ -274,14 +282,8 @@ def correlate(graph, p, linked, managed=True):
             }
         )
 
-    # Auto-commit is required for CALL IN TRANSACTIONS. Consume the result so
-    # a failed batch cannot silently advance to the authorization stage.
     def batches(source, variables, write, **extra):
-        query = (
-            f"{source} CALL {{ WITH {variables} {write} }} IN TRANSACTIONS OF 2000 ROWS"
-        )
-        with graph.get_session() as session:
-            session.run(query, **args, **extra).consume()
+        in_batches(graph, source, variables, write, **args, **extra)
 
     batches(
         "UNWIND $refs AS row",
@@ -292,8 +294,7 @@ def correlate(graph, p, linked, managed=True):
         refs=refs,
     )
     batches(
-        """MATCH (n:AzureObject {source_platform_id:$p})-[r:CONTAINS|GRANTS_ROLE|AT_SCOPE|DENIES_AT|USES_MANAGED_IDENTITY|HAS_ACCESS_POLICY|GRANTS_TO|HAS_AZURE_ASSIGNMENT]-()
-        WHERE startNode(r)=n OR type(r)='HAS_AZURE_ASSIGNMENT'""",
+        """MATCH (n:AzureObject {source_platform_id:$p})-[r:CONTAINS|GRANTS_ROLE|AT_SCOPE|DENIES_AT|HAS_ACCESS_POLICY]->()""",
         "r",
         "DELETE r",
     )
@@ -347,18 +348,32 @@ def correlate(graph, p, linked, managed=True):
         MATCH (r:AzureObject:AzureRoleDefinition {source_platform_id:$p,arm_id:id})
         MERGE (a)-[:GRANTS_ROLE]->(r)""",
     )
-    for label, field, rel in [
-        ("AzureRoleAssignment", "[a.principal]", "(b)-[:HAS_AZURE_ASSIGNMENT]->(a)"),
-        ("AzureAccessPolicy", "[a.principal]", "(a)-[:GRANTS_TO]->(b)"),
-        ("AzureResource", "a.identities", "(a)-[:USES_MANAGED_IDENTITY]->(b)"),
+
+
+def link_principals(graph, p, linked, managed=True):
+    """Connect assignments, access policies and resources to the Entra accounts they
+    name. Links that still hold are left alone, so access never disappears meanwhile."""
+    args = {"p": p, "linked": linked}
+    for label, field, relation, incoming in [
+        ("AzureRoleAssignment", "[a.principal]", "HAS_AZURE_ASSIGNMENT", True),
+        ("AzureAccessPolicy", "[a.principal]", "GRANTS_TO", False),
+        ("AzureResource", "a.identities" if managed else "[]", "USES_MANAGED_IDENTITY", False),
     ]:
-        if not managed and label == "AzureResource":
-            continue
-        for target in ("EntraIDServicePrincipal", "EntraIDUser", "EntraIDGroup"):
-            if label == "AzureResource" and target != "EntraIDServicePrincipal":
-                continue
-            batches(
+        edge = f"(a)<-[r:{relation}]-(b)" if incoming else f"(a)-[r:{relation}]->(b)"
+        in_batches(
+            graph,
+            f"""MATCH (a:{label} {{source_platform_id:$p}})-[r:{relation}]-(b)
+            WHERE b.source_platform_id <> $linked OR NOT b.object_id IN coalesce({field}, [])""",
+            "r", "DELETE r", **args,
+        )
+        targets = ["EntraIDServicePrincipal"]
+        if label != "AzureResource":
+            targets += ["EntraIDUser", "EntraIDGroup"]
+        for target in targets:
+            in_batches(
+                graph,
                 f"MATCH (a:{label} {{source_platform_id:$p}}) UNWIND {field} AS pid",
                 "a,pid",
-                f"MATCH (b:{target} {{source_platform_id:$linked,object_id:pid}}) MERGE {rel}",
+                f"MATCH (b:{target} {{source_platform_id:$linked,object_id:pid}}) MERGE {edge}",
+                **args,
             )

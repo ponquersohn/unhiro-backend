@@ -208,6 +208,16 @@ class CyeraImportTaskConfig(TaskBase):
     )
 
 
+class ActiveDirectoryPollTaskConfig(TaskBase):
+    task_definition_name: Literal["app.integrations.active_directory.tasks.full_poll.ActiveDirectoryPollTask"] = (
+        "app.integrations.active_directory.tasks.full_poll.ActiveDirectoryPollTask"
+    )
+
+
+class LinkTaskConfig(TaskBase):
+    task_definition_name: Literal["app.integrations.system.tasks.LinkTask"] = "app.integrations.system.tasks.LinkTask"
+
+
 class SchedulerTaskConfig(TaskBase):
     task_definition_name: Literal["app.integrations.system.tasks.SchedulerTask"] = "app.integrations.system.tasks.SchedulerTask"
 
@@ -216,6 +226,8 @@ AnyTask = Union[
     FullEntraPollTaskConfig,
     FullAzurePollTaskConfig,
     CyeraImportTaskConfig,
+    ActiveDirectoryPollTaskConfig,
+    LinkTaskConfig,
     SystemTestTaskConfig,
     SystemTestFailingTaskConfig,
     SchedulerTaskConfig,

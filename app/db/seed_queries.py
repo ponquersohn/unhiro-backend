@@ -256,6 +256,24 @@ EXAMPLE_QUERIES = [
         "query": "// Service principals that can both LIST and GET secrets on the same key vault,\n// directly or through groups. Covers RBAC (incl. inherited from RG/sub/MG)\n// and legacy access policies. potential = only via PIM-eligible/conditional grants.\nCALL {\n  MATCH (r:AzureRoleDefinition)\n  WHERE 'can_read_secrets' IN r.capabilities OR 'can_list_secrets' IN r.capabilities\n  MATCH (r)<-[:GRANTS_ROLE]-(a:AzureRoleAssignment)-[:AT_SCOPE]->(s)\n  MATCH (s)-[:CONTAINS*0..10]->(v:AzureKeyVault) WHERE v.legacy = false\n  MATCH (g)-[:HAS_AZURE_ASSIGNMENT]->(a)\n  RETURN g, v, r.name AS via, r.capabilities AS caps,\n         coalesce(a.eligible,false) OR coalesce(a.conditional,false) AS potential\n  UNION\n  MATCH (v:AzureKeyVault)-[:HAS_ACCESS_POLICY]->(a:AzureAccessPolicy)-[:GRANTS_TO]->(g)\n  WHERE v.legacy AND ('can_read_secrets' IN a.capabilities OR 'can_list_secrets' IN a.capabilities)\n  RETURN g, v, 'Legacy access policy' AS via, a.capabilities AS caps,\n         coalesce(a.conditional,false) AS potential\n}\nWITH g, v, collect(DISTINCT via) AS via,\n     'can_read_secrets' IN reduce(c=[], x IN collect(CASE WHEN NOT potential THEN caps END) | c+x) AS get_c,\n     'can_list_secrets' IN reduce(c=[], x IN collect(CASE WHEN NOT potential THEN caps END) | c+x) AS list_c,\n     'can_read_secrets' IN reduce(c=[], x IN collect(caps) | c+x) AS get_any,\n     'can_list_secrets' IN reduce(c=[], x IN collect(caps) | c+x) AS list_any\nMATCH (sp:EntraIDServicePrincipal)-[:MEMBER_OF*0..6]->(g)\nWITH sp, v, reduce(c=[], x IN collect(via) | c+x) AS via,\n     any(x IN collect(get_c) WHERE x) AND any(x IN collect(list_c) WHERE x) AS confirmed,\n     any(x IN collect(get_any) WHERE x) AND any(x IN collect(list_any) WHERE x) AS possible\nWHERE possible\nRETURN sp.display_name AS service_principal, sp.app_id AS app_id, v.name AS vault,\n       apoc.coll.toSet(via) AS via, NOT confirmed AS potential_only\nORDER BY service_principal, vault",
         "category": "Azure",
     },
+    {
+        "name": "Shortest Paths to Domain Admins",
+        "description": "How an Active Directory account can reach Domain Admins through memberships, permissions and delegation. Replace the account name.",
+        "query": "MATCH (u:ADUser {sam_account_name: 'ACCOUNT'})\nMATCH (g:ADGroup {source_platform_id: u.source_platform_id}) WHERE g.sid ENDS WITH '-512'\nMATCH path = allShortestPaths((u)-[:MEMBER_OF|HAS_AD_RIGHT|HAS_INHERITABLE_AD_RIGHT|CONTAINS|ALLOWED_TO_DELEGATE|ALLOWED_TO_ACT|CAN_READ_PASSWORD|HAS_SID_HISTORY*1..10]->(g))\nRETURN path LIMIT 25",
+        "category": "Active Directory",
+    },
+    {
+        "name": "All Accounts of One Employee",
+        "description": "Active Directory accounts that share an employee ID. Replace the ID.",
+        "query": "MATCH (u:ADUser {employee_id: 'EMPLOYEE ID'})\nOPTIONAL MATCH (p:Persona)-[:HAS_IDENTITY]->(u)\nRETURN u.sam_account_name AS account, u.mail AS mail, u.account_enabled AS enabled, u.source_platform_name AS domain, p.id AS identity\nORDER BY account",
+        "category": "Active Directory",
+    },
+    {
+        "name": "Domain Administrators",
+        "description": "Everyone in Domain, Enterprise or Schema Admins or Administrators, directly or through groups",
+        "query": "MATCH (g:ADGroup) WHERE g.sid =~ 'S-1-5-21-.*-(512|518|519)|S-1-5-32-544'\nCALL { WITH g MATCH (m)-[:MEMBER_OF*1..8]->(g) WHERE NOT m:ADGroup RETURN DISTINCT m }\nRETURN m.display_name AS name, m.sam_account_name AS account, m.object_type AS type, m.account_enabled AS enabled,\n       m.last_logon AS last_logon, collect(DISTINCT g.display_name) AS groups\nORDER BY name",
+        "category": "Active Directory",
+    },
 ]
 
 

@@ -8,6 +8,7 @@ from app.core.config import settings
 from app.models.db.platform import Platform
 from app.models.db.task import Task
 from app.services.run_service import recent_by_task
+from app.services.linking import LINK_TASK
 from app.services.scheduler_service import SCHEDULER_NAME, next_occurrence
 from datetime import datetime, timezone
 from sqlalchemy.orm import Session
@@ -122,7 +123,7 @@ class TaskService:
 
         # Exclude system platform tasks if SHOW_SYSTEM_DATA is disabled
         if not settings.SHOW_SYSTEM_DATA:
-            query = query.filter((Platform.is_system.is_(False)) | (Task.task_definition_name == SCHEDULER_NAME))
+            query = query.filter((Platform.is_system.is_(False)) | Task.task_definition_name.in_((SCHEDULER_NAME, LINK_TASK)))
 
         total = query.count()
         db_tasks = query.order_by(Platform.display_name, Task.id).offset(skip).limit(limit).all()

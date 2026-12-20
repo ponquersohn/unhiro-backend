@@ -16,10 +16,12 @@ from pydantic import BaseModel, Field, model_validator
 # Response Schemas (for API responses - existing platform definitions)
 # =============================================================================
 
+from app.integrations.active_directory.definition import ActiveDirectoryConfig, ActiveDirectoryPlatform
 from app.integrations.azure.definition import AzureConfig, AzurePlatform
 from app.integrations.cyera.definition import CyeraConfig, CyeraPlatform
 
 AnyPlatform = Union[
+    ActiveDirectoryPlatform,
     AzurePlatform,
     CyeraPlatform,
     EntraIDPlatform,
@@ -147,9 +149,14 @@ class CyeraRequest(BasePlatformRequest):
     config: CyeraConfig = Field(default_factory=CyeraConfig)
 
 
+class ActiveDirectoryRequest(BasePlatformRequest):
+    platform_type: Literal["active_directory"] = "active_directory"
+    config: ActiveDirectoryConfig
+
+
 # The discriminator keeps validation errors to the platform type that was sent.
 AnyPlatformRequest = Annotated[
-    Union[EntraIDPlatformRequest, SystemPlatformRequest, AzureRequest, CyeraRequest],
+    Union[EntraIDPlatformRequest, SystemPlatformRequest, AzureRequest, CyeraRequest, ActiveDirectoryRequest],
     Field(discriminator="platform_type"),
 ]
 
@@ -166,6 +173,7 @@ def config_schema(platform_type: str) -> dict:
 
 # Mapping from platform_type to request class for dynamic instantiation
 AllPlatformRequests = {
+    "active_directory": ActiveDirectoryRequest,
     "azure": AzureRequest,
     "cyera": CyeraRequest,
     "entraid": EntraIDPlatformRequest,
