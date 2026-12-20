@@ -14,26 +14,3 @@ def person_key(user):
             return mail
         return upn or None
     return upn or mail or None
-
-
-# Partial records (especially consent principals) must not undo a directory match.
-# The subquery preserves the outer user count even when there is no usable key.
-LINK_PERSON = """
-CALL (u, personKey, authoritative) {
-    WITH u, personKey, authoritative WHERE personKey IS NOT NULL
-    OPTIONAL MATCH (old:Persona {kind:'person'})-[prior:HAS_IDENTITY]->(u)
-    WITH u, personKey, authoritative, collect(prior) AS links, collect(old) AS previous
-    WHERE authoritative OR size(links) = 0
-    MERGE (p:Persona {id:personKey})
-    ON CREATE SET p.kind='person', p.created_at=datetime()
-    WITH u,p,links,previous WHERE p.kind='person'
-    SET p.updated_at=datetime(), p.last_seen_at=datetime()
-    FOREACH (link IN [r IN links WHERE startNode(r) <> p] | DELETE link)
-    MERGE (p)-[r:HAS_IDENTITY]->(u)
-    ON CREATE SET r.matched_by='email'
-    SET r.updated_at=datetime()
-    WITH p,previous UNWIND previous AS orphan
-    WITH p,orphan WHERE orphan <> p AND NOT (orphan)--()
-    DELETE orphan
-}
-"""

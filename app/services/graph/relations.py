@@ -50,6 +50,15 @@ SENTENCES = {
     "AT_SCOPE": "at scope",
     "USES_MANAGED_IDENTITY": "runs as",
     "HAS_ACCESS_POLICY": "access policy",
+    "HAS_AD_RIGHT": "has rights on",
+    "HAS_INHERITABLE_AD_RIGHT": "has rights below",
+    "APPLIES_POLICY_TO": "applies to",
+    "TRUSTS": "trusts",
+    "ALLOWED_TO_DELEGATE": "can delegate to",
+    "ALLOWED_TO_ACT": "can act on",
+    "CAN_READ_PASSWORD": "can read password of",
+    "HAS_SID_HISTORY": "also acts as",
+    "PUBLISHED_BY": "issued by",
     CONTROLS: "controls",
 }
 

@@ -1,9 +1,9 @@
-"""Link external (B2B guest) accounts to the person behind their home account.
+"""Read the home account of external (B2B guest) users; `app/services/people.py` links them.
 
 Graph v1.0 does not say which home account a guest belongs to. The beta API does:
 for an accepted guest, `inviteTicket` holds the object ID of the user in the home
 tenant. That is undocumented, so this step is additive: if the read fails or the
-home tenant is not collected, the email match made by `LINK_PERSON` stands.
+home tenant is not collected, guests are matched by email.
 """
 import asyncio
 import logging
@@ -40,32 +40,8 @@ SET u.external_user_state = row.state, u.home_object_id = row.home
 RETURN count(u) AS count
 """
 
-# All platforms: either tenant may be polled first. The ID outranks the email match.
-LINK_GUESTS = """
-MATCH (guest:EntraIDUser) WHERE guest.home_object_id IS NOT NULL
-CALL (guest) {
-    MATCH (home:EntraIDUser {object_id:guest.home_object_id})
-    WHERE home.source_platform_id <> guest.source_platform_id
-    MATCH (p:Persona {kind:'person'})-[:HAS_IDENTITY]->(home)
-    RETURN p ORDER BY home.source_platform_id LIMIT 1
-}
-OPTIONAL MATCH (old:Persona {kind:'person'})-[prior:HAS_IDENTITY]->(guest) WHERE old <> p
-WITH guest, p, collect(prior) AS links, collect(old) AS previous
-FOREACH (link IN links | DELETE link)
-MERGE (p)-[r:HAS_IDENTITY]->(guest)
-SET r.matched_by = 'home_object_id', r.updated_at = datetime()
-WITH guest, previous
-CALL (previous) {
-    UNWIND previous AS orphan
-    WITH DISTINCT orphan WHERE NOT (orphan)--()
-    DELETE orphan
-}
-RETURN count(DISTINCT guest) AS count
-"""
-
-
-async def link_guests(connector, conn, platform_id: int) -> Dict[str, Any]:
-    """Read this tenant's guests, store their home IDs, and link every resolvable guest."""
+async def collect_homes(connector, conn, platform_id: int) -> Dict[str, Any]:
+    """Read this tenant's guests and store their home IDs."""
     summary: Dict[str, Any] = {"guests": 0, "with_home_id": 0}
     beta = connector.graph.base_url.rsplit("/", 1)[0] + "/beta"
     try:
@@ -79,7 +55,5 @@ async def link_guests(connector, conn, platform_id: int) -> Dict[str, Any]:
         # Beta data is a bonus: keep the poll going on email matches and stored IDs.
         logger.warning("Guest home IDs unavailable for platform %s: %s", platform_id, exc)
         summary["error"] = str(exc)[:300]
-    linked = await asyncio.to_thread(conn.execute_query, LINK_GUESTS)
-    summary["linked_by_home_id_all_platforms"] = linked[0]["count"] if linked else 0
-    logger.info("Guest links: %s", summary)
+    logger.info("Guest homes: %s", summary)
     return summary

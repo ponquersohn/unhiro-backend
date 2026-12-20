@@ -340,7 +340,7 @@ BUILTIN_RULES = [
         "condition_query": (
             "MATCH (i:Persona)-[:HAS_IDENTITY|HAS_REGISTRATION]->(arm)-[:HAS_FINDING]->(f:RiskFinding {risk_level: 'critical'})\n"
             "RETURN DISTINCT i.id AS entity_id,\n"
-            "       {arm_type: head([l IN labels(arm) WHERE l STARTS WITH 'EntraID']), rule: f.rule_name} AS evidence"
+            "       {arm_type: head([l IN labels(arm) WHERE l STARTS WITH 'EntraID' OR (l STARTS WITH 'AD' AND l <> 'ADObject')]), rule: f.rule_name} AS evidence"
         ),
         "condition_params": {},
         "risk_level": "critical",
@@ -359,7 +359,7 @@ BUILTIN_RULES = [
         "condition_query": (
             "MATCH (i:Persona)-[:HAS_IDENTITY|HAS_REGISTRATION]->(arm)-[:HAS_FINDING]->(f:RiskFinding {risk_level: 'high'})\n"
             "RETURN DISTINCT i.id AS entity_id,\n"
-            "       {arm_type: head([l IN labels(arm) WHERE l STARTS WITH 'EntraID']), rule: f.rule_name} AS evidence"
+            "       {arm_type: head([l IN labels(arm) WHERE l STARTS WITH 'EntraID' OR (l STARTS WITH 'AD' AND l <> 'ADObject')]), rule: f.rule_name} AS evidence"
         ),
         "condition_params": {},
         "risk_level": "high",
@@ -574,6 +574,10 @@ for _rule in BUILTIN_RULES:
             )
 
 BUILTIN_RULES.extend(control_rules())
+
+from app.integrations.active_directory.rules import RULES as ACTIVE_DIRECTORY_RULES
+
+BUILTIN_RULES.extend(ACTIVE_DIRECTORY_RULES)
 
 
 SEEDS = {rule["name"]: rule for rule in BUILTIN_RULES}

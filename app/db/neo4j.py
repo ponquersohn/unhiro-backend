@@ -275,6 +275,26 @@ class Neo4jConnection:
             "CREATE CONSTRAINT entraid_delegated_grant_snapshot_id IF NOT EXISTS FOR (g:EntraIDDelegatedGrant) REQUIRE (g.grant_id,g.source_platform_id,g.snapshot_id) IS UNIQUE",
             "CREATE CONSTRAINT entraid_consent_snapshot IF NOT EXISTS FOR (s:EntraIDConsentSnapshot) REQUIRE s.source_platform_id IS UNIQUE",
             "CREATE INDEX entraid_role_assignment_user IF NOT EXISTS FOR (r:EntraIDDirectoryRoleAssignment) ON (r.user_id,r.source_platform_id)",
+            # ── Active Directory ─────────────────────────────────────────────
+            "CREATE CONSTRAINT ad_object_id IF NOT EXISTS FOR (n:ADObject) REQUIRE (n.object_id, n.source_platform_id) IS UNIQUE",
+            "CREATE INDEX ad_object_sid IF NOT EXISTS FOR (n:ADObject) ON (n.sid)",
+            "CREATE INDEX ad_user_employee_id IF NOT EXISTS FOR (n:ADUser) ON (n.employee_id)",
+            "CREATE INDEX ad_object_platform IF NOT EXISTS FOR (n:ADObject) ON (n.source_platform_id)",
+            *[
+                f"CREATE INDEX {label}_inventory IF NOT EXISTS FOR (n:{label}) ON (n.display_name,n.object_id)"
+                for label in ("ADUser", "ADComputer", "ADGroup")
+            ],
+            *[
+                f"CREATE INDEX {label}_platform_inventory IF NOT EXISTS FOR (n:{label}) ON (n.source_platform_id,n.display_name,n.object_id)"
+                for label in ("ADUser", "ADComputer", "ADGroup")
+            ],
+            # Risk findings look objects up by these labels
+            *[
+                f"CREATE INDEX {label}_id IF NOT EXISTS FOR (n:{label}) ON (n.object_id,n.source_platform_id)"
+                for label in ("ADUser", "ADComputer", "ADGroup")
+            ],
+            # Finds the Entra account synced from an on-premises one
+            "CREATE INDEX entraid_user_on_premises_sid IF NOT EXISTS FOR (u:EntraIDUser) ON (u.on_premises_security_identifier)",
             # ── Lookup indexes ───────────────────────────────────────────────
             "CREATE INDEX entraid_sp_platform IF NOT EXISTS FOR (s:EntraIDServicePrincipal) ON (s.source_platform_id)",
             "CREATE INDEX entraid_sp_app_id IF NOT EXISTS FOR (s:EntraIDServicePrincipal) ON (s.app_id)",

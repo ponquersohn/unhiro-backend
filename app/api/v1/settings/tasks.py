@@ -263,7 +263,7 @@ def start_task(
             logger.error(f"Task definition '{task.task_definition_name}' not found in registry")
             raise HTTPException(status_code=400, detail=f"Task definition '{task.task_definition_name}' not found")
 
-        required = {"entraid":"entraid.collection.execute","azure":"azure.collection.execute","cyera":"cyera.import.execute","system":"risk.evaluate"}.get(platform_type)
+        required = {"entraid":"entraid.collection.execute","azure":"azure.collection.execute","cyera":"cyera.import.execute","active_directory":"active_directory.collection.execute","system":"risk.evaluate"}.get(platform_type)
         if required not in request.state.user["capabilities"]:
             raise HTTPException(403)
 

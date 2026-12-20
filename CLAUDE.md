@@ -61,11 +61,14 @@ platform.
   the UI. `tests/test_permission_statement_parity.py` pins built-ins to the legacy policy
   (`tests/legacy_policy.py`); `scripts/permission_statement_diff.py` dry-runs against the
   live graph.
-- **Guest accounts link to the home person by object ID.** After each directory sync,
-  `entraid/services/guest_links.py` reads `inviteTicket` (Graph **beta**, undocumented) for
-  accepted guests, stores it as `home_object_id`, and moves the guest under the home
-  user's Persona across platforms. It outranks the email match in `person.py`, which
-  remains the fallback. `HAS_IDENTITY.matched_by` says which one applied.
+- **Polls read, the link run connects.** A poll writes one platform. `app/services/linking.py`
+  (task `LinkTask` on the System platform) then connects platforms from the graph alone:
+  people (`app/services/people.py`), Active Directory domains (`active_directory/links.py`) and
+  Azure access (`link_principals`). Order: poll → link → risk evaluation. Polls that finish
+  together share one link run. Never write a person `Persona` or a cross-platform edge in a poll.
+- **One place decides who an account belongs to:** `people.match`, in the order manual, SID,
+  guest home ID, email, UPN. `HAS_IDENTITY.matched_by` says which one applied. The home ID comes
+  from `inviteTicket` (Graph **beta**, undocumented), stored by `entraid/services/guest_links.py`.
 - **Risk rules** return `entity_id` matching the `id_field` in
   `risk_engine.ENTITY_CONFIG` for that `(platform_type, entity_type)`; add a config row
   for any new entity type a rule targets.

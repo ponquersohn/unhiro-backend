@@ -17,7 +17,7 @@ def test_missing_or_empty_migrations_fail(monkeypatch, tmp_path):
 
 def test_source_migrations_are_present():
     directory = Path(migrations.__file__).parent / "migrations"
-    assert len(list(directory.glob("*.sql"))) == 11
+    assert len(list(directory.glob("*.sql"))) == 12
 
 
 def test_migration_statement_failure_stops_setup(monkeypatch, tmp_path):
@@ -31,3 +31,11 @@ def test_migration_statement_failure_stops_setup(monkeypatch, tmp_path):
         migrations.run_migrations(db)
     db.rollback.assert_called_once()
     db.commit.assert_not_called()
+
+
+def test_no_migration_has_a_semicolon_in_a_comment():
+    # The runner splits on every semicolon, so the rest of the comment would run as SQL.
+    directory = Path(migrations.__file__).parent / "migrations"
+    for file in directory.glob("*.sql"):
+        for statement in filter(str.strip, file.read_text().split(";")[:-1]):
+            assert [l for l in statement.splitlines() if l.strip() and not l.strip().startswith("--")], file.name

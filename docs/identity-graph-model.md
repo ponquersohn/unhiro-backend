@@ -392,7 +392,9 @@ forcing any shared vocabulary.
 
 The **System platform** is the home for the generic layer: the spine schema, the mixin
 definitions, the generic entities, and the **system tasks** that maintain cross-platform
-structure. Concretely it owns:
+structure. Built so far: the resolution task for people, `LinkTask` (`app/services/linking.py`),
+with the kind of match on `HAS_IDENTITY.matched_by`; it already respects `manual` links, but
+nothing creates them yet. Concretely it owns:
 
 - **The resolution task** (post-sync): inspect all `:Identity` nodes, stitch them onto
   `Persona` anchors via `HAS_IDENTITY` using match attributes (email/UPN, app_id, arn,

@@ -4,6 +4,9 @@ import logging
 from typing import Any, Dict
 
 from app.integrations.base import PlatformTask
+from app.services import linking
+from app.workers.base_task import BaseTask
+from app.workers.task_log import log_event
 
 logger = logging.getLogger(__name__)
 
@@ -92,5 +95,52 @@ class TestFailingTask(PlatformTask):
         )
 
 
+class LinkTask(PlatformTask):
+    """Runs after every successful read; see app/services/linking.py."""
+
+    name = linking.LINK_TASK
+    label = "Link platforms"
+    description = "Match accounts to people and connect objects of different platforms, then evaluate risk"
+    estimated_duration_seconds = 600
+    renderer_key = "system_link_status"
+    requires_credential = False
+    before_start = BaseTask.before_start
+
+    def run(self, platform_id: int, *args, **kwargs) -> Dict[str, Any]:
+        from app.db.neo4j import get_neo4j
+        from app.db.postgres import SessionLocal
+
+        job = self.request.id
+        requests = linking.take_requests()
+        try:
+            with SessionLocal() as db:
+                report = linking.link_all(db, get_neo4j(), lambda *step: self.update_progress(job, *step))
+        except Exception:
+            # Whoever runs next still owes them an evaluation.
+            linking.restore(requests)
+            raise
+        for step, counts in report.items():
+            log_event(logger, f"{step}: " + (", ".join(f"{n:,} {name}" for name, n in counts.items()) or "no change"))
+        return {**report, "requests": sorted(requests)}
+
+    def on_success(self, retval, task_id, args, kwargs):
+        # Not PlatformTask.on_success: that one asks for this task.
+        BaseTask.on_success(self, retval, task_id, args, kwargs)
+        from app.db.postgres import SessionLocal
+        from app.services.risk_service import enqueue_evaluation
+
+        requests = set(retval["requests"])
+        scope = linking.scope_of(requests)
+        try:
+            with SessionLocal() as db:
+                if linking.pending():
+                    # Something was read meanwhile: link again and evaluate once, after that.
+                    linking.request(db, scope)
+                elif scope:
+                    enqueue_evaluation(db, scope=scope, skip_if_active=True, again_if_active=True)
+        except Exception as e:
+            logger.error(f"[{self.name}] could not queue the next step: {e}")
+
+
 # Register available system tasks
-available_tasks = [TestTask(), TestFailingTask()]
+available_tasks = [LinkTask(), TestTask(), TestFailingTask()]

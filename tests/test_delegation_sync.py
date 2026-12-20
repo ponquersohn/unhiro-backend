@@ -158,6 +158,15 @@ class DelegationSyncTests(unittest.IsolatedAsyncioTestCase):
                     role_lookup.return_value = []
                     grant["principal_id"] = prefix + "ordinary"
                     await sync_delegations(NS(), neo, {"platform_id": platform, "tenant_id": prefix}, [grant])
+                    # Until that evaluation, the pull itself leaves risk as it was.
+                    self.assertEqual(
+                        tx.run(
+                            """MATCH (:EntraIDDelegatedGrant {grant_id:$id})-[g:GRANTS_SCOPE]->(p)<-[s:GRANTED_SCOPE]-()
+                            RETURN [g.effective_risk_level,s.effective_risk_level] AS risk""",
+                            id=grant["id"],
+                        ).single()["risk"],
+                        ["high", "high"],
+                    )
                     resolve(neo, statements=BUILTINS.statements, platform_id=platform)
                     row = tx.run(
                         "MATCH (g:EntraIDDelegatedGrant {grant_id:$id})-[:FOR_USER]->(u) MATCH (g)-[r:GRANTS_SCOPE]->() RETURN u.object_id AS user,r.effective_risk_level AS risk",
@@ -173,7 +182,7 @@ class DelegationSyncTests(unittest.IsolatedAsyncioTestCase):
                         ).single()["risk"],
                         "medium",
                     )
-                    neo.fail_on = "MERGE (g)-[:GRANTS_SCOPE]->(p)"
+                    neo.fail_on = "MERGE (g)-[r:GRANTS_SCOPE]->(p)"
                     with self.assertRaisesRegex(RuntimeError, "Injected staged import failure"):
                         await sync_delegations(NS(), neo, {"platform_id": platform, "tenant_id": prefix}, [grant])
                     # A staged failure cannot replace or erase the active grant.

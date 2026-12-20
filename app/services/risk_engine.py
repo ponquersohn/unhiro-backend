@@ -30,6 +30,12 @@ ENTITY_CONFIG: Dict[Tuple[Optional[str], str], Tuple[str, str]] = {
     ("azure", "resource"): ("AzureObject", "uid"),
     ("azure", "identity"): ("Identity|EntraIDGroup", "object_id"),
     ("azure", "app_registration"): ("EntraIDAppRegistration", "application_object_id"),
+    ("active_directory", "object"): ("ADObject", "object_id"),
+    ("active_directory", "user"): ("ADUser", "object_id"),
+    ("active_directory", "computer"): ("ADComputer", "object_id"),
+    ("active_directory", "group"): ("ADGroup", "object_id"),
+    ("active_directory", "domain"): ("ADDomain", "object_id"),
+    ("active_directory", "certificate_template"): ("ADCertificateTemplate", "object_id"),
     (None, "persona"): ("Persona", "id"),
     (None, "principal"): ("Persona", "id"),  # legacy alias
     (None, "identity"): ("Persona", "id"),  # legacy alias
@@ -180,7 +186,8 @@ class RiskEngine:
             if status == "cancelling":
                 raise EvaluationCancelled()
 
-    def execute(self, run: RiskEvaluationRun) -> None:
+    def execute(self, run: RiskEvaluationRun, publish=None) -> None:
+        """`publish(since)` makes the finished result the published one."""
         try:
             self.active_run = run.id
             with (
@@ -196,7 +203,12 @@ class RiskEngine:
                     .filter(RuleDefinition.enabled.is_(True))
                     .all()
                 )
+                since = datetime.now(timezone.utc)
                 self._run_stages(run, rules)
+                if publish:
+                    # Still under the lock: no other evaluation is changing the graph.
+                    published = publish(since)
+                    run.statistics = {**run.statistics, "published": published}
             run.status = "success"
             run.completed_at = datetime.now(timezone.utc)
             self.db.commit()

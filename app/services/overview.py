@@ -83,7 +83,7 @@ def rebuild_all(db, graph) -> None:
         if p.platform_type in BUILDERS
     ]
     # Aggregate views (e.g. every Entra ID tenant) are the default page.
-    targets.append(("entraid", ALL))
+    targets += [(type, ALL) for type in ("entraid", "active_directory") if any(t == type for t, _ in targets)]
     for platform_type, platform_id in targets:
         try:
             rebuild(graph, platform_type, platform_id)
@@ -93,5 +93,6 @@ def rebuild_all(db, graph) -> None:
 
 def _load_builders():
     # Importing registers the builders; the API imports them through its routers.
+    import app.integrations.active_directory.services.overview  # noqa: F401
     import app.integrations.azure.services.overview  # noqa: F401
     import app.integrations.entraid.services.overview  # noqa: F401

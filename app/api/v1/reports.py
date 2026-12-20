@@ -8,7 +8,10 @@ from app.db.neo4j import get_neo4j
 router = APIRouter()
 CREDENTIAL = "credential-health"
 EXEC = "executive-overview"
-REPORTS = ("identity-landscape", "risk-anatomy", "data-blast-radius", CREDENTIAL, EXEC)
+KEY_VAULT = "key-vault-access"
+REPORTS = ("identity-landscape", "risk-anatomy", "data-blast-radius", CREDENTIAL, EXEC, KEY_VAULT)
+# Reports over their own population (not personas): filters follow a WITH.
+OWN_POPULATION = (CREDENTIAL, KEY_VAULT)
 FIELDS = {
     "kind": "kind", "risk": "risk_level", "direct": "direct_risk_level",
     "inherited": "inherited_risk_level", "radius": "data_blast_radius_level",
@@ -37,6 +40,51 @@ WITH DISTINCT a,p, CASE WHEN p:EntraIDCertificate THEN 'certificate' ELSE 'clien
  CASE WHEN p.end_datetime < datetime()+duration('P7D') THEN '7'
  WHEN p.end_datetime < datetime()+duration('P30D') THEN '30' ELSE '90' END AS horizon
 """
+# Service principals that can act on key vaults: one row per service principal, at the
+# highest level any grant gives it and the widest scope any grant was made at.
+# A grant counts only where it works: RBAC data roles on RBAC vaults, access policies on
+# legacy vaults, control (change access, assign roles, manage or delete) on every vault.
+VAULT_DATA = ["can_list_secrets", "can_read_secrets", "can_modify_secrets", "can_purge_secrets",
+              "can_manage_keys", "can_use_keys", "can_manage_certificates"]
+VAULT_CONTROL = ["can_modify_vault_access", "can_assign_roles", "can_manage_vault",
+                 "can_delete_resources"]
+VAULT_CHANGE = ["can_modify_secrets", "can_purge_secrets", "can_manage_keys", "can_manage_certificates"]
+VAULT_LEVELS = ["control", "change", "read secrets", "list secrets", "keys only"]
+VAULT_REACH = ["management group", "subscription", "resource group", "vault"]
+KEY_VAULTS = f"""
+CALL {{ MATCH (:EntraIDServicePrincipal)-[:MEMBER_OF*1..6]->(x:EntraIDGroup) RETURN collect(DISTINCT x) AS sp_groups }}
+CALL {{
+ MATCH (v:AzureKeyVault)<-[:CONTAINS*0..10]-(s)
+ WITH s, count(DISTINCT v) AS all_v, count(DISTINCT CASE WHEN NOT v.legacy THEN v END) AS rbac_v
+ MATCH (s)<-[:AT_SCOPE]-(a:AzureRoleAssignment)-[:GRANTS_ROLE]->(r:AzureRoleDefinition)
+ WITH s, a, all_v, rbac_v, [c IN r.capabilities WHERE c IN {VAULT_CONTROL} OR (c IN {VAULT_DATA} AND rbac_v > 0)] AS caps
+ WHERE size(caps) > 0
+ MATCH (g)-[:HAS_AZURE_ASSIGNMENT]->(a)
+ RETURN g, a, s, caps, CASE WHEN any(c IN caps WHERE c IN {VAULT_CONTROL}) THEN all_v ELSE rbac_v END AS vaults
+ UNION
+ MATCH (s:AzureKeyVault)-[:HAS_ACCESS_POLICY]->(a:AzureAccessPolicy)-[:GRANTS_TO]->(g)
+ WHERE s.legacy AND size(a.capabilities) > 0
+ RETURN g, a, s, a.capabilities AS caps, 1 AS vaults
+}}
+CALL {{
+ WITH g WITH g WHERE g:EntraIDServicePrincipal RETURN g AS sp, 0 AS depth
+ UNION
+ WITH g, sp_groups WITH g WHERE g IN sp_groups
+ MATCH path=(sp:EntraIDServicePrincipal)-[:MEMBER_OF*1..6]->(g) RETURN sp, length(path) AS depth
+}}
+WITH sp, depth, vaults,
+ CASE WHEN any(c IN caps WHERE c IN {VAULT_CONTROL}) THEN 0
+ WHEN any(c IN caps WHERE c IN {VAULT_CHANGE}) THEN 1
+ WHEN 'can_read_secrets' IN caps THEN 2 WHEN 'can_list_secrets' IN caps THEN 3 ELSE 4 END AS rank,
+ CASE WHEN s:AzureManagementGroup THEN 0 WHEN s:AzureSubscription THEN 1
+ WHEN s:AzureResourceGroup THEN 2 ELSE 3 END AS breadth
+WITH sp, min(rank) AS rank, min(breadth) AS breadth, max(vaults) AS vaults, count(*) AS grants, min(depth) AS depth
+WITH sp, rank, vaults, grants,
+ CASE sp.service_principal_type WHEN 'ManagedIdentity' THEN 'managed identity'
+ WHEN 'Application' THEN 'application' ELSE toLower(coalesce(sp.service_principal_type,'unknown')) END AS kind,
+ {VAULT_LEVELS}[rank] AS level, {VAULT_REACH}[breadth] AS reach,
+ CASE WHEN depth = 0 THEN 'direct' ELSE 'group' END AS via
+"""
 
 
 def population(slug, params):
@@ -45,6 +93,9 @@ def population(slug, params):
     if slug == CREDENTIAL:
         base = CREDENTIALS
         expressions = {k: k for k in ("kind", "day", "horizon")}
+    elif slug == KEY_VAULT:
+        base = KEY_VAULTS
+        expressions = {k: k for k in ("kind", "level", "reach", "via")}
     else:
         base = IDENTITIES
         expressions = EXPRESSIONS.copy()
@@ -62,13 +113,30 @@ def population(slug, params):
         else:
             clauses.append(f"{expression} = ${key}")
     if clauses:
-        base += (" WHERE " if slug == CREDENTIAL else " AND ") + " AND ".join(clauses)
+        base += (" WHERE " if slug in OWN_POPULATION else " AND ") + " AND ".join(clauses)
     fields = ", ".join(f"{expr} AS {key}" for key, expr in expressions.items())
     return base, fields, filters
 
 
 def summarize(slug, groups):
     total = sum(g["n"] for g in groups)
+    if slug == KEY_VAULT:
+        def n(**match):
+            return sum(g["n"] for g in groups if all(g[k] in v for k, v in match.items()))
+        control = n(level=["control"])
+        broad = n(level=["control"], reach=["management group", "subscription"])
+        read = n(level=["change", "read secrets"])
+        metrics = {"Service principals": total, "Control vaults": control,
+                   "Control from MG or subscription": broad, "Read or change only": read}
+        findings = [text for count, text in (
+            (broad, f"Review {broad} service principals that control vaults from management group or "
+                    "subscription level: they can grant themselves access to every secret below."),
+            (control - broad, f"Confirm the {control-broad} vault controllers granted at resource group "
+                              "or vault level are expected."),
+            (read, f"Check that {read} service principals still need the secrets, keys or certificates "
+                   "they can read or change.")) if count]
+        return dict(groups=groups, metrics=metrics, findings=findings if total else [],
+                    generated=datetime.now(timezone.utc))
     if slug == CREDENTIAL:
         week, month = [sum(g["n"] for g in groups if int(g["horizon"]) <= d) for d in (7, 30)]
         metrics = {"Within 90 days": total, "Within 30 days": month, "Within 7 days": week,
@@ -112,8 +180,8 @@ def aggregate(slug, params):
 @router.get("")
 def gallery():
     identities = aggregate(EXEC, {})
-    credentials = aggregate(CREDENTIAL, {})
-    return {s: summarize(s, credentials if s == CREDENTIAL else identities) for s in REPORTS}
+    own = {s: aggregate(s, {}) for s in OWN_POPULATION}
+    return {s: summarize(s, own.get(s, identities)) for s in REPORTS}
 
 
 @router.get("/{slug}")
@@ -128,6 +196,10 @@ def rows(slug: str, request: Request, search: str = Query("", max_length=200),
     if slug == CREDENTIAL:
         projection = "p.key_id AS id, coalesce(a.display_name,a.app_id) AS name"
         order = "day, id"
+    elif slug == KEY_VAULT:
+        projection = """coalesce(head([(p:Persona)-[:HAS_IDENTITY]->(sp) | p.id]), sp.object_id) AS id,
+        coalesce(sp.display_name, sp.app_id) AS name, sp.app_id AS app_id, rank, vaults, grants"""
+        order = "rank, vaults DESC, grants DESC, name"
     else:
         projection = """p.id AS id, coalesce(p.inventory_name,
         head([(p)-[:HAS_REGISTRATION|HAS_IDENTITY]->(i) | i.display_name]),p.id) AS name,
@@ -137,7 +209,7 @@ def rows(slug: str, request: Request, search: str = Query("", max_length=200),
     WITH {fields}, {projection}
     WHERE $search = '' OR toLower(name) CONTAINS $search OR toLower(id) CONTAINS $search
     RETURN * ORDER BY {order} SKIP $offset LIMIT $limit"""
-    if slug != CREDENTIAL and not search:
+    if slug not in OWN_POPULATION and not search:
         # Keep relationship expansion out of the full population sort.
         query = base + f"""
         WITH p, coalesce(p.risk_score,0) AS ranking

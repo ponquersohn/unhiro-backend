@@ -23,6 +23,7 @@ dependencies = [
     "kombu==5.4.2",
     "redis==5.0.8",
     "croniter==6.0.0",
+    "ldap3==2.9.1",
     "python-dotenv==1.0.1",
     "python-dateutil==2.9.0",
     "httpx[http2]==0.27.2",

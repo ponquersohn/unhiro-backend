@@ -6,6 +6,7 @@ import re
 from uuid import uuid4
 from typing import Any, Dict, List, Optional, Tuple
 
+from app.core.config import settings
 from app.db.neo4j import Neo4jConnection
 from app.models.db.risk_evaluation_run import RiskEvaluationRun
 from app.models.db.rule_definition import RuleDefinition
@@ -13,12 +14,15 @@ from app.services.risk_engine import topological_sort, validate_cypher
 from app.db.control_rules import CAPABILITIES
 from app.db.seed_rules import SEEDS, TUNABLE
 from neo4j.exceptions import Neo4jError
+from redis import Redis
 from sqlalchemy.orm import Session
 
 logger = logging.getLogger(__name__)
 
 # Seconds. The slowest built-in rules need about 20 on a large tenant.
 TEST_TIMEOUT = 60
+# The graph changed during an evaluation, so its result is already out of date.
+EVALUATE_AGAIN = "risk:evaluate-again"
 
 
 def _parse_evidence(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -213,10 +217,12 @@ def enqueue_evaluation(
     scope: str = "full",
     triggered_by: Optional[int] = None,
     skip_if_active: bool = True,
+    again_if_active: bool = False,
 ) -> Optional[RiskEvaluationRun]:
     """Create a RiskEvaluationRun and queue the evaluate_risk Celery task.
 
-    Returns the run, or None if skip_if_active and one is already running.
+    Returns the run, or None if skip_if_active and one is already running. With
+    again_if_active, the running one is then followed by another.
     Raises on queue failure (after marking the run failed), matching the
     /risk/evaluate endpoint's behavior.
     """
@@ -227,6 +233,8 @@ def enqueue_evaluation(
             .first()
         )
         if active:
+            if again_if_active:
+                Redis.from_url(settings.REDIS_URL).set(EVALUATE_AGAIN, scope, ex=86400)
             logger.info(
                 f"Risk evaluation already running (id={active.id}); skipping new run"
             )

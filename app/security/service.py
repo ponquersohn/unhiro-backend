@@ -287,7 +287,7 @@ def sources():
                       'subscriptions', COALESCE(config->'subscriptions', '[]'::json),
                       'linked_platform_id', config->'linked_platform_id'
                   ) ELSE '{}'::json END AS config
-           FROM platforms WHERE platform_type IN ('azure','entraid') ORDER BY id"""
+           FROM platforms WHERE platform_type IN ('azure','entraid','active_directory') ORDER BY id"""
     )
     return dict(items=items, total=len(items))
 
