@@ -162,7 +162,40 @@ def test_group_members_batch_follows_pages_retries_throttled_and_skips_vanished(
     assert by_group["busy"] == [("u9", "user")]
     assert "gone" not in by_group
     assert by_group["g39"] == [("child", "group")]
-    assert stats == {"vanished": 1, "unmodeled": 40, "retried": 1}
+    assert stats == {"vanished": 1, "unmodeled": 40, "retried": 1, "restarted": 0}
+
+
+def test_expired_next_page_link_reads_the_group_again_from_the_start():
+    calls = []
+
+    def handler(request):
+        url = unquote(str(request.url))
+        if request.method == "POST":
+            sub = json.loads(request.content)["requests"][0]
+            return httpx.Response(200, json={"responses": [{"id": sub["id"], "status": 200, "body": {
+                "value": [{"@odata.type": "#microsoft.graph.user", "id": "stale"}],
+                "@odata.nextLink": "https://graph.microsoft.com/v1.0/groups/big/members?$skiptoken=old"}}]})
+        calls.append(url.split("/v1.0")[-1])
+        if "skiptoken=old" in url:
+            return httpx.Response(400, json={"error": {"code": "Directory_ExpiredPageToken", "message": "expired"}})
+        if "skiptoken=new" in url:
+            return httpx.Response(200, json={"value": [{"@odata.type": "#microsoft.graph.user", "id": "u2"}]})
+        return httpx.Response(200, json={"value": [{"@odata.type": "#microsoft.graph.user", "id": "u1"}],
+                                         "@odata.nextLink": "https://graph.microsoft.com/v1.0/groups/big/members?$skiptoken=new"})
+
+    collector = object.__new__(EntraIDCollector)
+    collector.graph = graph(handler)
+    stats = {}
+
+    async def collect():
+        result = {}
+        async for chunk in collector.stream_group_members(["big"], stats):
+            result.update(chunk)
+        return result
+
+    result = run(collect())
+    assert [e["member_id"] for e in result["big"]] == ["u1", "u2"]  # the first read is dropped
+    assert calls[1] == "/groups/big/members?$select=id&$top=999" and stats["restarted"] == 1
 
 
 def test_service_principal_groups_are_read_from_their_own_side():
