@@ -8,6 +8,7 @@ the camelCase payloads to the snake_case dicts the writers consume.
 
 import asyncio
 import logging
+from collections import deque
 import os
 from datetime import datetime, timedelta
 from time import monotonic
@@ -24,6 +25,8 @@ from .graph_http import (GraphError, GraphHttp, GraphObject,  # noqa: F401 - re-
 logger = logging.getLogger(__name__)
 
 MS_GRAPH_APP_ID = "00000003-0000-0000-c000-000000000000"
+# How often a member list is read again from the start after its next-page link expired.
+PAGE_RESTARTS = 3
 
 # Stored because lists filter on them, rules may read them, or account matching
 # needs them. Everything else about a user is read live (`live_details.py`).
@@ -509,18 +512,23 @@ class EntraIDCollector:
 
     async def _members_rest(self, gid: str, path: str, edges: List[Dict[str, str]], delay: float,
                             stats: Dict[str, int], side: str = "group"):
-        """Remaining member pages of one group."""
+        """Remaining member pages of one group. A next-page link that expired before
+        it was used is read again from the first page."""
         if delay:
             await asyncio.sleep(delay)
-        try:
-            async for page in self.graph.pages(path, prefetch=True):
-                edges.extend(self._read_edges(side, gid, page, stats))
-        except GraphError as exc:
-            if exc.response_status_code != 404:
-                raise
-            stats["vanished"] += 1
-            return {}, []
-        return {gid: edges}, []
+        for attempt in range(PAGE_RESTARTS + 1):
+            try:
+                async for page in self.graph.pages(path, prefetch=True):
+                    edges.extend(self._read_edges(side, gid, page, stats))
+                return {gid: edges}, []
+            except GraphError as exc:
+                if exc.response_status_code == 404:
+                    stats["vanished"] += 1
+                    return {}, []
+                if exc.code != "Directory_ExpiredPageToken" or attempt == PAGE_RESTARTS:
+                    raise
+                stats["restarted"] += 1
+                path, edges = self._member_path(side, gid), []
 
     async def stream_group_members(self, group_ids: List[str], stats: Dict[str, int],
                                    concurrency: int = 32, batch_size: int = 20, side: str = "group"):
@@ -530,16 +538,17 @@ class EntraIDCollector:
         absent from its list as removed. Large groups continue as their own tasks
         and start before new batches, so they overlap the rest of the run.
         """
-        for key in ("vanished", "unmodeled", "retried"):
+        for key in ("vanished", "unmodeled", "retried", "restarted"):
             stats.setdefault(key, 0)
         chunks = iter([group_ids[i:i + batch_size] for i in range(0, len(group_ids), batch_size)])
-        follow: List[tuple] = []
+        # Oldest first: a next-page link that waits too long expires.
+        follow: deque = deque()
         inflight = set()
 
         def fill():
             while len(inflight) < concurrency:
                 if follow:
-                    work = self._members_rest(*follow.pop(), stats, side)
+                    work = self._members_rest(*follow.popleft(), stats, side)
                 else:
                     chunk = next(chunks, None)
                     if chunk is None:
