@@ -131,14 +131,17 @@ def health():
 
 @router.get("/auth/providers")
 def providers():
+    entra = bool(
+        not dev
+        and s.UNHIRO_AUTH_ENTRA_CLIENT_ID
+        and s.UNHIRO_AUTH_ENTRA_TENANT_ID
+        and s.UNHIRO_AUTH_ENTRA_CLIENT_SECRET
+    )
     return dict(
         development=dev,
-        entra=bool(
-            not dev
-            and s.UNHIRO_AUTH_ENTRA_CLIENT_ID
-            and s.UNHIRO_AUTH_ENTRA_TENANT_ID
-            and s.UNHIRO_AUTH_ENTRA_CLIENT_SECRET
-        ),
+        entra=entra,
+        entra_default=entra and s.UNHIRO_AUTH_ENTRA_DEFAULT,
+        entra_label=(s.UNHIRO_AUTH_ENTRA_LABEL or "").strip() or "Sign in with Microsoft",
         tenant=s.UNHIRO_AUTH_ENTRA_TENANT_ID,
         client=s.ENTRA_CLI_ID,
         audience=s.UNHIRO_AUTH_ENTRA_CLIENT_ID,

@@ -17,6 +17,10 @@ class Settings(BaseSettings):
     UNHIRO_AUTH_ENTRA_TENANT_ID: str = ""
     UNHIRO_AUTH_ENTRA_CLIENT_ID: str = ""
     UNHIRO_AUTH_ENTRA_CLIENT_SECRET: str = ""
+    # Text of the single sign-on button, e.g. the name your organisation uses for it.
+    UNHIRO_AUTH_ENTRA_LABEL: str = "Sign in with Microsoft"
+    # Send visitors straight to single sign-on; ?local_logon=true still shows the form.
+    UNHIRO_AUTH_ENTRA_DEFAULT: bool = False
     ENTRA_CLI_ID: str = ""
     ENTRA_ROLES: dict[str,list[str]] = {"Unhiro.Admin":["admin"],"Unhiro.Reader":["readonly"]}
     PUBLIC_ORIGIN: str = "https://localhost"

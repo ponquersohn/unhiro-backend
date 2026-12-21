@@ -216,7 +216,25 @@ def test_signed_entra(monkeypatch):
 
     user = validate()
     assert user["id"] > 1
-    assert validate(roles=[])["id"] == user["id"]
+    state = lambda: tuple(  # noqa: E731
+        oidc.engine.connect().execute(
+            oidc.text("SELECT active,roles FROM auth_principals WHERE id=:id"), user
+        ).one()
+    )
+    with pytest.raises(oidc.NoAccess):
+        validate(roles=[])
+    assert state() == (False, [])
+    assert validate()["id"] == user["id"] and state() == (True, ["readonly"])
+    with oidc.engine.begin() as db:
+        db.execute(oidc.text("UPDATE auth_principals SET active=false WHERE id=:id"), user)
+    with pytest.raises(oidc.NoAccess):  # switched off by an administrator
+        validate()
+    with pytest.raises(oidc.NoAccess):
+        validate(oid="newcomer", roles=[])
+    with oidc.engine.connect() as db:
+        assert not db.scalar(
+            oidc.text("SELECT count(*) FROM auth_principals WHERE username LIKE '%newcomer'")
+        )
     for changes in [dict(tid="other"), dict(aud="other"), dict(exp=0), dict(scp="")]:
         with pytest.raises(HTTPException):
             validate(**changes)
