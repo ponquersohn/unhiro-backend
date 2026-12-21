@@ -21,6 +21,20 @@ from .service import (
 )
 
 
+class HideCallbackQuery(logging.Filter):
+    """The sign-in callback carries the authorization code in its query."""
+
+    def filter(self, record):
+        if isinstance(record.args, tuple) and len(record.args) > 2:
+            path, _, query = str(record.args[2]).partition("?")
+            if query and "/auth/callback/" in path:
+                record.args = (*record.args[:2], path + "?[hidden]", *record.args[3:])
+        return True
+
+
+logging.getLogger("uvicorn.access").addFilter(HideCallbackQuery())
+
+
 def policy(method, path):
     return POLICY[method + " " + path.removeprefix(s.API_PREFIX)]
 
@@ -102,6 +116,8 @@ async def gate(request, call_next):
         if hasattr(request.state, "authenticated"):
             actor.set(request.state.authenticated)
         code = response.status_code
+        # A failed single sign-on answers with a redirect, so its status looks like success.
+        login_error = getattr(request.state, "login_error", None)
 
         if "/logs" not in action:
             logging.getLogger(__name__).info(
@@ -109,18 +125,23 @@ async def gate(request, call_next):
             )
         if (
             code >= 400
+            or login_error
             or request.method == "POST"
             or request.method in ("PUT", "DELETE", "PATCH")
             or any(k in action for k in ("live-details", "/logs", "/callback"))
         ):
-            resource = ",".join(str(v) for v in params.values())[:100]
+            resource = (
+                f"{login_error}: {request.state.login_cause}"
+                if login_error
+                else ",".join(str(v) for v in params.values())
+            )[:100]
             await run_in_threadpool(
                 audit,
                 action,
                 "denied"
-                if code in (401, 403)
+                if code in (401, 403) or login_error == "no_access"
                 else "failure"
-                if code >= 400
+                if code >= 400 or login_error
                 else "success",
                 rule,
                 resource,
