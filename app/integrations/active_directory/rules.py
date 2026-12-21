@@ -1,4 +1,4 @@
-"""Active Directory risk rules, modelled on what BloodHound looks for.
+"""Active Directory risk rules: attack paths to the domain and weak account settings.
 
 Ordinary editable Cypher over the facts in ``graph.py``. "Tier 0" is everything that
 controls the domain: its administrative groups, domain controllers, the domain object

@@ -53,6 +53,16 @@ def _is_retryable_exception(exception: Exception) -> bool:
     return False
 
 
+# Graph ends an HTTP/2 connection now and then (GOAWAY). Every request still on it fails
+# together, and is sent again at once on a new connection: no warning, no backoff, and
+# not one of the five attempts for real failures.
+CLOSED_BY_SERVER = 3
+
+
+def _closed_by_server(exception: Exception) -> bool:
+    return isinstance(exception, httpx.RemoteProtocolError) and "ConnectionTerminated" in str(exception)
+
+
 _backoff = wait_exponential(multiplier=1, min=1, max=60)
 
 
@@ -122,12 +132,12 @@ class GraphHttp:
     async def request(self, method: str, path_or_url: str, json: Any = None,
                       headers: Optional[Dict[str, str]] = None) -> Any:
         sent = {"Authorization": "Bearer " + await self._bearer(), **(headers or {})}
-        response = await self._client.request(method, self.url(path_or_url), json=json, headers=sent)
+        response = await self._send(method, path_or_url, json, sent)
         if response.status_code == 401 and self._token:
             # Token revoked or clock skew: force one refresh before failing.
             self._expires_on = 0.0
             sent["Authorization"] = "Bearer " + await self._bearer()
-            response = await self._client.request(method, self.url(path_or_url), json=json, headers=sent)
+            response = await self._send(method, path_or_url, json, sent)
         if response.status_code >= 400:
             code, message = "", response.text[:300]
             try:
@@ -137,6 +147,15 @@ class GraphHttp:
                 pass
             raise GraphError(response.status_code, code, message, _retry_after(response))
         return response.json() if response.content else None
+
+    async def _send(self, method: str, path_or_url: str, json: Any, headers: Dict[str, str]) -> httpx.Response:
+        for attempt in range(CLOSED_BY_SERVER + 1):
+            try:
+                return await self._client.request(method, self.url(path_or_url), json=json, headers=headers)
+            except httpx.RemoteProtocolError as error:
+                if not _closed_by_server(error) or attempt == CLOSED_BY_SERVER:
+                    raise
+                logger.debug("Graph closed the connection; sending the request again")
 
     async def get(self, path_or_url: str, headers: Optional[Dict[str, str]] = None) -> Any:
         return await self.request("GET", path_or_url, headers=headers)

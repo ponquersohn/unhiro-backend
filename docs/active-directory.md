@@ -1,7 +1,7 @@
 # Windows Active Directory
 
-One platform reads one domain over LDAPS, with read-only access. It collects what BloodHound collects
-over LDAP. Sessions and local group members are not in the directory and are not collected.
+One platform reads one domain over LDAPS, with read-only access. It collects what an attack-path analysis needs
+from LDAP. Sessions and local group members are not in the directory and are not collected.
 
 ## Setup
 
@@ -35,7 +35,7 @@ Every object is an `:ADObject` (key: objectGUID and platform) with a second labe
 | `TRUSTS` | trusting domain → domain whose accounts it lets in |
 | `PUBLISHED_BY` | certificate template → authority that issues it |
 
-Rights use BloodHound's names. **Inherited entries are not copied to every object.** They are stored once, on the
+Rights use the common names of Active Directory attack paths (`GenericAll`, `WriteDacl`, …). **Inherited entries are not copied to every object.** They are stored once, on the
 container that defines them. An inheritable right reaches what the container `CONTAINS`, of class `applies_to`, down
 to the first object with `acl_protected`. `rules.py` (`EFFECTIVE`) shows the query. Deny entries are not evaluated;
 objects that have one carry `has_deny_entries`.

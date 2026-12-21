@@ -246,3 +246,64 @@ def test_platform_errors_name_only_the_type_that_was_sent():
         TypeAdapter(AnyPlatformRequest).validate_python(
             {"platform_type": "azure", "display_name": "x", "config": {"linked_platform_id": 1, "subscriptions": ["no"]}})
     assert len(caught.value.errors()) == 1
+
+
+class FakePool:
+    def __init__(self, size, busy):
+        self.num_processes, self.busy = size, busy
+
+    def grow(self, n):
+        self.num_processes += n
+
+    def shrink(self, n):
+        if self.num_processes - n < self.busy:
+            raise ValueError("Can't shrink pool. All processes busy!")
+        self.num_processes -= n
+
+
+def fake_worker(size, busy):
+    pool = FakePool(size, busy)
+    changes = []
+    return NS(pool=pool, autoscaler=None, consumer=NS(_update_prefetch_count=changes.append)), changes
+
+
+def test_pool_grows_at_once_and_shrinks_only_idle_processes():
+    from app.workers.worker_monitor import resize
+
+    worker, changes = fake_worker(2, busy=2)
+    assert resize(worker, 4) == 4 and changes == [2]
+    assert resize(worker, 1) == 2 and changes == [2, -2]  # two idle ones go, the two running stay
+    worker.pool.busy = 1
+    assert resize(worker, 1) == 1 and changes == [2, -2, -1]
+    assert resize(worker, 0) == 1 and resize(worker, 99) == 1  # outside 1..32 is ignored
+
+
+def test_busy_slots_count_the_scheduler(monkeypatch):
+    from celery.worker import state
+
+    from app.services.scheduler_service import SCHEDULER_NAME
+    from app.workers.worker_monitor import slots
+
+    running = [NS(name=SCHEDULER_NAME), NS(name="app.integrations.azure.tasks.full_poll.AzurePollTask")]
+    monkeypatch.setattr(state, "active_requests", running)
+    assert slots(NS(pool=NS(num_processes=2))) == (2, 2, True)
+    monkeypatch.setattr(state, "active_requests", running[1:])
+    assert slots(NS(pool=NS(num_processes=3))) == (3, 1, False)
+
+
+@database
+def test_parallelism_is_kept_for_the_node_name(db):
+    from app.models.db.worker import Worker, WorkerSetting
+    from app.services.worker_service import WorkerService
+
+    db.add(Worker(worker_id="w@1", name="w", hostname="h", queues=[], concurrency=2, busy=2, runs_scheduler=True,
+                  status="online", last_heartbeat=datetime.now(timezone.utc)))
+    db.commit()
+    service = WorkerService(db)
+    service.set_concurrency("w", 4)
+    service.set_concurrency("w", 3)
+    assert db.get(WorkerSetting, "w").concurrency == 3
+    with pytest.raises(LookupError):
+        service.set_concurrency("nobody", 2)
+    [worker], _ = service.list_workers()
+    assert (worker["wanted_concurrency"], worker["busy"], worker["free"], worker["runs_scheduler"]) == (3, 2, 0, True)

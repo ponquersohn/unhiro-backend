@@ -26,6 +26,33 @@ def cleanup(neo4j, platform, snapshot, label):
             break
 
 
+def cleanup_unpublished(neo4j, platform):
+    """Delete every grant and role snapshot except the published ones.
+
+    Run after each publish, so a cleanup that failed once is done by the next import.
+    Only snapshots collected before the published one go: a newer one may still be
+    staged by another import."""
+    removed = 0
+    for label, current, published in (
+        ("EntraIDDelegatedGrant", "snapshot_id", "collected_at"),
+        ("EntraIDDirectoryRoleAssignment", "roles_snapshot_id", "roles_collected_at"),
+    ):
+        while True:
+            result = neo4j.execute_query(
+                f"""MATCH (s:EntraIDConsentSnapshot {{source_platform_id:$platform}})
+                WHERE s.{current} IS NOT NULL AND s.{published} IS NOT NULL
+                MATCH (g:{label} {{source_platform_id:$platform}})
+                WHERE g.snapshot_id <> s.{current} AND (g.collected_at IS NULL OR g.collected_at < s.{published})
+                WITH g LIMIT 1000 DETACH DELETE g RETURN count(*) AS removed""",
+                {"platform": platform},
+            )
+            count = result[0]["removed"] if result else 0
+            removed += count
+            if count < 1000:
+                break
+    return removed
+
+
 def stage_roles(neo4j, roles, platform, snapshot):
     for batch in chunks(roles):
         neo4j.execute_write(
@@ -128,8 +155,6 @@ def publish_consent(neo4j, platform, tenant, snapshot, grants, scopes, users, ro
         cleanup(neo4j, platform, snapshot, "EntraIDDirectoryRoleAssignment")
         raise
     try:
-        cleanup(neo4j, platform, base["grants"], "EntraIDDelegatedGrant")
-        if roles_complete:
-            cleanup(neo4j, platform, base["roles"], "EntraIDDirectoryRoleAssignment")
+        cleanup_unpublished(neo4j, platform)
     except Exception:
-        logger.warning("Consent snapshot published; previous snapshot cleanup will need retry", exc_info=True)
+        logger.warning("Consent snapshot published; old snapshots are removed by the next import", exc_info=True)

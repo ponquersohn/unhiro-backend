@@ -1,8 +1,8 @@
 """Worker model - worker registration and monitoring."""
 
 from app.db.postgres import Base
-from app.models.db.table_names import TABLE_WORKERS
-from sqlalchemy import JSON, Column, DateTime, Index, Integer, String
+from app.models.db.table_names import TABLE_WORKER_SETTINGS, TABLE_WORKERS
+from sqlalchemy import JSON, Boolean, Column, DateTime, Index, Integer, String
 from sqlalchemy.sql import func
 
 
@@ -19,7 +19,10 @@ class Worker(Base):
 
     # Worker configuration
     queues = Column(JSON, nullable=False)  # List of queue names this worker consumes
-    concurrency = Column(Integer, nullable=False)  # Worker concurrency level
+    concurrency = Column(Integer, nullable=False)  # Processes in the pool: tasks it can run at once
+    busy = Column(Integer, nullable=False, default=0, server_default="0")  # Of those, running a task now
+    # The scheduler loops for as long as it runs, so it keeps one of them.
+    runs_scheduler = Column(Boolean, nullable=False, default=False, server_default="false")
 
     # Status
     status = Column(
@@ -42,3 +45,13 @@ class Worker(Base):
 
     def __repr__(self):
         return f"<Worker(worker_id={self.worker_id}, status={self.status}, queues={self.queues})>"
+
+
+class WorkerSetting(Base):
+    """Settings kept for a worker's node name, which survives restarts."""
+
+    __tablename__ = TABLE_WORKER_SETTINGS
+
+    name = Column(String(255), primary_key=True)
+    concurrency = Column(Integer, nullable=False)
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)

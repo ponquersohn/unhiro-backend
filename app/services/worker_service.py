@@ -17,7 +17,7 @@ from app.core.config import settings
 from app.models.db.platform import Platform
 from app.models.db.task import Task
 from app.models.db.task_execution import TaskExecution
-from app.models.db.worker import Worker
+from app.models.db.worker import Worker, WorkerSetting
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
@@ -52,6 +52,17 @@ class WorkerService:
             query.order_by(Worker.status.desc(), Worker.registered_at.desc()).offset(skip).limit(limit).all()
         )
         return self._describe(workers), total
+
+    def set_concurrency(self, name: str, concurrency: int) -> None:
+        """Kept for the node name; the worker applies it within seconds and after every restart."""
+        if not self.db.query(Worker).filter(Worker.name == name).first():
+            raise LookupError(name)
+        setting = self.db.get(WorkerSetting, name)
+        if setting:
+            setting.concurrency = concurrency
+        else:
+            self.db.add(WorkerSetting(name=name, concurrency=concurrency))
+        self.db.commit()
 
     def prune(self, now: Optional[datetime] = None) -> int:
         """Mark silent workers offline and remove those gone past the retention time."""
@@ -92,6 +103,7 @@ class WorkerService:
             .group_by(TaskExecution.worker_id, TaskExecution.state)
         ):
             counts.setdefault(name, {})[state] = count
+        wanted = {s.name: s.concurrency for s in self.db.query(WorkerSetting).filter(WorkerSetting.name.in_(names))}
         running: Dict[str, List[Dict[str, Any]]] = {}
         for run, task, platform in (
             self.db.query(TaskExecution, Task, Platform)
@@ -118,6 +130,8 @@ class WorkerService:
                 "total_tasks_failed": counts.get(w.name, {}).get("FAILURE", 0)
                 + counts.get(w.name, {}).get("TIMEOUT", 0),
                 "running": running.get(w.name, []),
+                "wanted_concurrency": wanted.get(w.name),
+                "free": max(w.concurrency - (w.busy or 0), 0),
             }
             for w in workers
         ]

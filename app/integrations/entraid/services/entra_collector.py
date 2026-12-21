@@ -456,14 +456,28 @@ class EntraIDCollector:
                 edges.append({"member_id": m["id"], "group_id": gid, "member_type": member_type})
         return edges
 
-    async def _members_batch(self, group_ids: List[str], stats: Dict[str, int]):
-        """First member page of up to 20 groups through one $batch call.
+    def _read_edges(self, side: str, key: str, rows: List[Dict], stats: Dict[str, int]) -> List[Dict[str, str]]:
+        if side == "group":
+            return self._member_edges(key, rows, stats)
+        # The groups a service principal belongs to: Graph leaves service principals
+        # out of a group's plain member list, so they are read from their own side.
+        return [{"member_id": key, "group_id": row["id"], "member_type": "service_principal"}
+                for row in rows if row.get("id")]
 
-        Returns ``(complete, follow)``: groups fully read, and ``(gid, path, edges,
-        delay)`` for groups with more pages or a throttled/failed sub-request.
-        Groups deleted since the listing (404) appear in neither.
+    @staticmethod
+    def _member_path(side: str, key: str) -> str:
+        if side == "group":
+            return f"/groups/{key}/members?$select=id&$top=999"
+        return f"/servicePrincipals/{key}/memberOf/microsoft.graph.group?$select=id&$top=999"
+
+    async def _members_batch(self, group_ids: List[str], stats: Dict[str, int], side: str = "group"):
+        """First page of up to 20 member lists through one $batch call.
+
+        Returns ``(complete, follow)``: lists fully read, and ``(key, path, edges,
+        delay)`` for lists with more pages or a throttled/failed sub-request.
+        Objects deleted since the listing (404) appear in neither.
         """
-        paths = [f"/groups/{gid}/members?$select=id&$top=999" for gid in group_ids]
+        paths = [self._member_path(side, gid) for gid in group_ids]
         response = await self.graph.post("/$batch", {"requests": [
             {"id": str(i), "method": "GET", "url": path} for i, path in enumerate(paths)
         ]})
@@ -474,7 +488,7 @@ class EntraIDCollector:
             sub = answered.get(str(i)) or {}
             status, body = sub.get("status"), sub.get("body") or {}
             if status == 200 and isinstance(body.get("value"), list):
-                edges = self._member_edges(gid, body["value"], stats)
+                edges = self._read_edges(side, gid, body["value"], stats)
                 if body.get("@odata.nextLink"):
                     follow.append((gid, body["@odata.nextLink"], edges, 0.0))
                 else:
@@ -494,13 +508,13 @@ class EntraIDCollector:
         return complete, follow
 
     async def _members_rest(self, gid: str, path: str, edges: List[Dict[str, str]], delay: float,
-                            stats: Dict[str, int]):
+                            stats: Dict[str, int], side: str = "group"):
         """Remaining member pages of one group."""
         if delay:
             await asyncio.sleep(delay)
         try:
             async for page in self.graph.pages(path, prefetch=True):
-                edges.extend(self._member_edges(gid, page, stats))
+                edges.extend(self._read_edges(side, gid, page, stats))
         except GraphError as exc:
             if exc.response_status_code != 404:
                 raise
@@ -509,7 +523,7 @@ class EntraIDCollector:
         return {gid: edges}, []
 
     async def stream_group_members(self, group_ids: List[str], stats: Dict[str, int],
-                                   concurrency: int = 32, batch_size: int = 20):
+                                   concurrency: int = 32, batch_size: int = 20, side: str = "group"):
         """Yield ``{group_id: edges}`` for completely read groups, as reads complete.
 
         A group appears once, with all its members, so a caller may treat anything
@@ -525,12 +539,12 @@ class EntraIDCollector:
         def fill():
             while len(inflight) < concurrency:
                 if follow:
-                    work = self._members_rest(*follow.pop(), stats)
+                    work = self._members_rest(*follow.pop(), stats, side)
                 else:
                     chunk = next(chunks, None)
                     if chunk is None:
                         return
-                    work = self._members_batch(chunk, stats)
+                    work = self._members_batch(chunk, stats, side)
                 inflight.add(asyncio.ensure_future(work))
 
         fill()

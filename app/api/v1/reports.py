@@ -1,9 +1,16 @@
 """Read-only reports. Group and drill down over the same projected population."""
+import csv
+import io
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi.responses import StreamingResponse
+from sqlalchemy import func
 
 from app.db.neo4j import get_neo4j
+from app.db.postgres import SessionLocal
+from app.integrations.azure.services import vault_access
+from app.models.db.task_execution import TaskExecution
 
 router = APIRouter()
 CREDENTIAL = "credential-health"
@@ -11,7 +18,8 @@ EXEC = "executive-overview"
 KEY_VAULT = "key-vault-access"
 REPORTS = ("identity-landscape", "risk-anatomy", "data-blast-radius", CREDENTIAL, EXEC, KEY_VAULT)
 # Reports over their own population (not personas): filters follow a WITH.
-OWN_POPULATION = (CREDENTIAL, KEY_VAULT)
+OWN_POPULATION = (CREDENTIAL,)
+VAULT_FILTERS = ("kind", "level", "reach", "via", "status", "can")
 FIELDS = {
     "kind": "kind", "risk": "risk_level", "direct": "direct_risk_level",
     "inherited": "inherited_risk_level", "radius": "data_blast_radius_level",
@@ -40,62 +48,12 @@ WITH DISTINCT a,p, CASE WHEN p:EntraIDCertificate THEN 'certificate' ELSE 'clien
  CASE WHEN p.end_datetime < datetime()+duration('P7D') THEN '7'
  WHEN p.end_datetime < datetime()+duration('P30D') THEN '30' ELSE '90' END AS horizon
 """
-# Service principals that can act on key vaults: one row per service principal, at the
-# highest level any grant gives it and the widest scope any grant was made at.
-# A grant counts only where it works: RBAC data roles on RBAC vaults, access policies on
-# legacy vaults, control (change access, assign roles, manage or delete) on every vault.
-VAULT_DATA = ["can_list_secrets", "can_read_secrets", "can_modify_secrets", "can_purge_secrets",
-              "can_manage_keys", "can_use_keys", "can_manage_certificates"]
-VAULT_CONTROL = ["can_modify_vault_access", "can_assign_roles", "can_manage_vault",
-                 "can_delete_resources"]
-VAULT_CHANGE = ["can_modify_secrets", "can_purge_secrets", "can_manage_keys", "can_manage_certificates"]
-VAULT_LEVELS = ["control", "change", "read secrets", "list secrets", "keys only"]
-VAULT_REACH = ["management group", "subscription", "resource group", "vault"]
-KEY_VAULTS = f"""
-CALL {{ MATCH (:EntraIDServicePrincipal)-[:MEMBER_OF*1..6]->(x:EntraIDGroup) RETURN collect(DISTINCT x) AS sp_groups }}
-CALL {{
- MATCH (v:AzureKeyVault)<-[:CONTAINS*0..10]-(s)
- WITH s, count(DISTINCT v) AS all_v, count(DISTINCT CASE WHEN NOT v.legacy THEN v END) AS rbac_v
- MATCH (s)<-[:AT_SCOPE]-(a:AzureRoleAssignment)-[:GRANTS_ROLE]->(r:AzureRoleDefinition)
- WITH s, a, all_v, rbac_v, [c IN r.capabilities WHERE c IN {VAULT_CONTROL} OR (c IN {VAULT_DATA} AND rbac_v > 0)] AS caps
- WHERE size(caps) > 0
- MATCH (g)-[:HAS_AZURE_ASSIGNMENT]->(a)
- RETURN g, a, s, caps, CASE WHEN any(c IN caps WHERE c IN {VAULT_CONTROL}) THEN all_v ELSE rbac_v END AS vaults
- UNION
- MATCH (s:AzureKeyVault)-[:HAS_ACCESS_POLICY]->(a:AzureAccessPolicy)-[:GRANTS_TO]->(g)
- WHERE s.legacy AND size(a.capabilities) > 0
- RETURN g, a, s, a.capabilities AS caps, 1 AS vaults
-}}
-CALL {{
- WITH g WITH g WHERE g:EntraIDServicePrincipal RETURN g AS sp, 0 AS depth
- UNION
- WITH g, sp_groups WITH g WHERE g IN sp_groups
- MATCH path=(sp:EntraIDServicePrincipal)-[:MEMBER_OF*1..6]->(g) RETURN sp, length(path) AS depth
-}}
-WITH sp, depth, vaults,
- CASE WHEN any(c IN caps WHERE c IN {VAULT_CONTROL}) THEN 0
- WHEN any(c IN caps WHERE c IN {VAULT_CHANGE}) THEN 1
- WHEN 'can_read_secrets' IN caps THEN 2 WHEN 'can_list_secrets' IN caps THEN 3 ELSE 4 END AS rank,
- CASE WHEN s:AzureManagementGroup THEN 0 WHEN s:AzureSubscription THEN 1
- WHEN s:AzureResourceGroup THEN 2 ELSE 3 END AS breadth
-WITH sp, min(rank) AS rank, min(breadth) AS breadth, max(vaults) AS vaults, count(*) AS grants, min(depth) AS depth
-WITH sp, rank, vaults, grants,
- CASE sp.service_principal_type WHEN 'ManagedIdentity' THEN 'managed identity'
- WHEN 'Application' THEN 'application' ELSE toLower(coalesce(sp.service_principal_type,'unknown')) END AS kind,
- {VAULT_LEVELS}[rank] AS level, {VAULT_REACH}[breadth] AS reach,
- CASE WHEN depth = 0 THEN 'direct' ELSE 'group' END AS via
-"""
-
-
 def population(slug, params):
     if slug not in REPORTS:
         raise HTTPException(404, "Unknown report")
     if slug == CREDENTIAL:
         base = CREDENTIALS
         expressions = {k: k for k in ("kind", "day", "horizon")}
-    elif slug == KEY_VAULT:
-        base = KEY_VAULTS
-        expressions = {k: k for k in ("kind", "level", "reach", "via")}
     else:
         base = IDENTITIES
         expressions = EXPRESSIONS.copy()
@@ -120,23 +78,6 @@ def population(slug, params):
 
 def summarize(slug, groups):
     total = sum(g["n"] for g in groups)
-    if slug == KEY_VAULT:
-        def n(**match):
-            return sum(g["n"] for g in groups if all(g[k] in v for k, v in match.items()))
-        control = n(level=["control"])
-        broad = n(level=["control"], reach=["management group", "subscription"])
-        read = n(level=["change", "read secrets"])
-        metrics = {"Service principals": total, "Control vaults": control,
-                   "Control from MG or subscription": broad, "Read or change only": read}
-        findings = [text for count, text in (
-            (broad, f"Review {broad} service principals that control vaults from management group or "
-                    "subscription level: they can grant themselves access to every secret below."),
-            (control - broad, f"Confirm the {control-broad} vault controllers granted at resource group "
-                              "or vault level are expected."),
-            (read, f"Check that {read} service principals still need the secrets, keys or certificates "
-                   "they can read or change.")) if count]
-        return dict(groups=groups, metrics=metrics, findings=findings if total else [],
-                    generated=datetime.now(timezone.utc))
     if slug == CREDENTIAL:
         week, month = [sum(g["n"] for g in groups if int(g["horizon"]) <= d) for d in (7, 30)]
         metrics = {"Within 90 days": total, "Within 30 days": month, "Within 7 days": week,
@@ -177,29 +118,115 @@ def aggregate(slug, params):
     return get_neo4j().execute_query(base + f" RETURN {fields}, count(*) AS n", parameters=filters)
 
 
+# ── Key vault access: computed in vault_access, from the same model everywhere ──
+
+def graph_version():
+    """Changes whenever a task finishes, e.g. a pull, a link run or a risk evaluation."""
+    with SessionLocal() as db:
+        return db.query(func.max(TaskExecution.completed_at)).filter(TaskExecution.state == "SUCCESS").scalar()
+
+
+def vault_model():
+    return vault_access.current(graph_version())
+
+
+def vault_filters(params):
+    return {k: params[k] for k in VAULT_FILTERS if params.get(k)}
+
+
+def vault_report(params):
+    model = vault_model()
+    rows = model.select(vault_filters(params))
+    total = len(rows)
+    read = sum(1 for r in rows if "read secrets" in r["can"])
+    control = [r for r in rows if "control" in r["can"]]
+    broad = sum(1 for r in control if r["level"] == "control" and r["reach"] in ("management group", "subscription"))
+    people = sum(1 for r in rows if r["kind"] in ("person", "guest"))
+    metrics = {"Principals": total, "Can read secrets": read, "Can control vaults": len(control),
+               "Control from MG or subscription": broad}
+    findings = [text for count, text in (
+        (broad, f"Review {broad} principals that control vaults from management group or subscription "
+                "level: they can give themselves access to every secret below."),
+        (len(control) - broad, f"Confirm the {len(control) - broad} other vault controllers are expected."),
+        (read, f"Check that {read} principals still need to read the secrets they can read."),
+        (people, f"{people} of them are people, mostly through groups: open a row to see the paths.")) if count]
+    return dict(groups=model.groups(vault_filters(params)), metrics=metrics, findings=findings,
+                generated=datetime.now(timezone.utc))
+
+
+PRINCIPAL_COLUMNS = ["name", "kind", "level", "reach", "via", "status", "vaults", "read_vaults",
+                     "change_vaults", "control_vaults", "list_vaults", "paths", "app_id", "upn", "object_id"]
+PATH_COLUMNS = ["principal", "principal_kind", "principal_app_id", "principal_upn", "principal_object_id",
+                "grant", "type", "access", "scope", "scope_kind", "scope_arm_id", "via", "nested", "status",
+                "vaults", "vault_names"]
+
+
+@router.get("/key-vault-access/paths")
+def vault_paths(key: str = Query(..., max_length=200), vaults: int = Query(200, ge=0, le=5000)):
+    model = vault_model()
+    principal = model.by_key.get(key)
+    if principal is None:
+        raise HTTPException(404, "Not found in the current report")
+    return {"principal": principal, "paths": model.path_rows(key, vaults)}
+
+
+@router.get("/key-vault-access/export")
+def vault_export(request: Request, what: str = Query("principals", pattern="^(principals|paths)$"),
+                 search: str = Query("", max_length=200)):
+    model = vault_model()
+    rows = model.select(vault_filters(request.query_params), search)
+
+    def lines():
+        buffer = io.StringIO()
+        writer = csv.writer(buffer)
+        writer.writerow(PRINCIPAL_COLUMNS if what == "principals" else PATH_COLUMNS)
+        for row in rows:
+            if what == "principals":
+                writer.writerow([row.get(c) for c in PRINCIPAL_COLUMNS])
+            else:
+                for path in model.path_rows(row["key"]):
+                    writer.writerow([row["name"], row["kind"], row["app_id"], row["upn"], row["object_id"],
+                                     path["grant"], path["type"], "; ".join(path["access"]), path["scope"],
+                                     path["scope_kind"], path["scope_arm_id"], path["via"], path["nested"],
+                                     path["status"], path["vaults"], "; ".join(path["vault_names"])])
+            if buffer.tell() > 1 << 16:
+                yield buffer.getvalue()
+                buffer.seek(0)
+                buffer.truncate()
+        yield buffer.getvalue()
+
+    name = f"key-vault-access-{what}-{datetime.now(timezone.utc):%Y%m%d}.csv"
+    return StreamingResponse(lines(), media_type="text/csv",
+                             headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+
 @router.get("")
 def gallery():
     identities = aggregate(EXEC, {})
     own = {s: aggregate(s, {}) for s in OWN_POPULATION}
-    return {s: summarize(s, own.get(s, identities)) for s in REPORTS}
+    result = {s: summarize(s, own.get(s, identities)) for s in REPORTS if s != KEY_VAULT}
+    result[KEY_VAULT] = vault_report({})
+    return {s: result[s] for s in REPORTS}
 
 
 @router.get("/{slug}")
 def report(slug: str, request: Request):
+    if slug == KEY_VAULT:
+        return vault_report(request.query_params)
     return summarize(slug, aggregate(slug, request.query_params))
 
 
 @router.get("/{slug}/rows")
 def rows(slug: str, request: Request, search: str = Query("", max_length=200),
          page: int = Query(1, ge=1), size: int = Query(25, ge=1, le=100)):
+    if slug == KEY_VAULT:
+        found = vault_model().select(vault_filters(request.query_params), search)
+        items = found[(page - 1) * size: page * size]
+        return {"items": items, "more": len(found) > page * size, "total": len(found)}
     base, fields, filters = population(slug, request.query_params)
     if slug == CREDENTIAL:
         projection = "p.key_id AS id, coalesce(a.display_name,a.app_id) AS name"
         order = "day, id"
-    elif slug == KEY_VAULT:
-        projection = """coalesce(head([(p:Persona)-[:HAS_IDENTITY]->(sp) | p.id]), sp.object_id) AS id,
-        coalesce(sp.display_name, sp.app_id) AS name, sp.app_id AS app_id, rank, vaults, grants"""
-        order = "rank, vaults DESC, grants DESC, name"
     else:
         projection = """p.id AS id, coalesce(p.inventory_name,
         head([(p)-[:HAS_REGISTRATION|HAS_IDENTITY]->(i) | i.display_name]),p.id) AS name,
