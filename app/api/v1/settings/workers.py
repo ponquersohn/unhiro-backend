@@ -4,7 +4,7 @@ import logging
 from typing import Optional
 
 from app.api.common import PaginatedResponse, PaginationParams
-from app.api.schemas.tasks import TaskStatsResponse, WorkerResponse
+from app.api.schemas.tasks import TaskStatsResponse, WorkerConcurrencyRequest, WorkerResponse
 from app.db.postgres import get_db
 from app.models.db.task_execution import TaskExecution
 from app.models.db.worker import Worker
@@ -75,3 +75,16 @@ def get_worker_stats(db: Session = Depends(get_db)):
     except Exception as e:
         logger.error(f"Failed to get worker stats: {e}")
         raise HTTPException(status_code=500, detail="Failed to get worker statistics")
+
+
+@router.put("/settings/workers/concurrency", response_model=WorkerResponse)
+def set_worker_concurrency(request: WorkerConcurrencyRequest, db: Session = Depends(get_db)):
+    """Set how many tasks a worker runs at once. The worker grows its pool within seconds; it
+    shrinks as processes become idle, never stopping a running task."""
+    service = WorkerService(db)
+    try:
+        service.set_concurrency(request.name, request.concurrency)
+    except LookupError:
+        raise HTTPException(status_code=404, detail="No worker with this name")
+    worker = db.query(Worker).filter(Worker.name == request.name).order_by(Worker.registered_at.desc()).first()
+    return service._describe([worker])[0]

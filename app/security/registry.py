@@ -104,6 +104,7 @@ CORE = [
     ("executions.view", "View Execution History", "Platform administration", False),
     ("executions.logs.view", "View Execution Logs", "Platform administration", False),
     ("workers.view", "View Workers and Statistics", "Platform administration", False),
+    ("workers.manage", "Change Worker Parallelism", "Platform administration", False),
     ("access.view", "View Access Control", "Security and diagnostics", False),
     ("access.manage", "Manage Access Control", "Security and diagnostics", False),
     ("audit.view", "View Audit Log", "Security and diagnostics", False),

@@ -11,7 +11,7 @@ from app.models.db.rule_definition import RuleDefinition
 from app.models.db.task import Task
 from app.models.db.task_execution import TaskExecution
 from app.models.db.task_execution_log import TaskExecutionLog
-from app.models.db.worker import Worker
+from app.models.db.worker import Worker, WorkerSetting
 
 __all__ = [
     "AuditLog",
@@ -27,5 +27,6 @@ __all__ = [
     "TaskExecutionLog",
     "Credential",
     "Worker",
+    "WorkerSetting",
 ]
 from app.models.db.azure import Coverage

@@ -17,7 +17,7 @@ def test_missing_or_empty_migrations_fail(monkeypatch, tmp_path):
 
 def test_source_migrations_are_present():
     directory = Path(migrations.__file__).parent / "migrations"
-    assert len(list(directory.glob("*.sql"))) == 12
+    assert len(list(directory.glob("*.sql"))) == 13
 
 
 def test_migration_statement_failure_stops_setup(monkeypatch, tmp_path):

@@ -82,9 +82,20 @@ class WorkerResponse(BaseModel):
     registered_at: datetime
     last_seen_at: datetime
     running: List[Dict[str, Any]] = Field([], description="Runs in progress on this worker")
+    busy: int = Field(0, description="Slots running a task now, the scheduler included")
+    free: int = Field(0, description="Slots ready for another task")
+    runs_scheduler: bool = Field(False, description="One busy slot is the scheduler, which keeps it while it runs")
+    wanted_concurrency: Optional[int] = Field(None, description="Parallelism set on the Workers page, if any")
 
     class Config:
         from_attributes = True
+
+
+class WorkerConcurrencyRequest(BaseModel):
+    """Tasks a worker runs at once. Kept for its node name, so it also applies after a restart."""
+
+    name: str = Field(..., min_length=1, max_length=255, description="Worker node name")
+    concurrency: int = Field(..., ge=1, le=32)
 
 
 class TaskStatsResponse(BaseModel):

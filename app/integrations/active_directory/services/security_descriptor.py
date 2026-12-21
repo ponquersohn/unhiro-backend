@@ -92,7 +92,7 @@ def parse(raw: bytes) -> Descriptor:
 
 
 def rights(ace: Ace, laps: Set[str] = frozenset()) -> Set[str]:
-    """Names follow BloodHound. Read-only access is not a right worth keeping."""
+    """Names follow the common names of Active Directory attack paths. Read-only access is not a right worth keeping."""
     mask, target = ace.mask, ace.object_type
     if not target and (mask & GENERIC_ALL or mask & FULL_CONTROL == FULL_CONTROL):
         return {"GenericAll"}

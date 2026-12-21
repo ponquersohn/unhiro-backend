@@ -149,14 +149,9 @@ async def refresh_user_role_context(collector, neo4j, platform_id):
         WHERE g.snapshot_id=s.snapshot_id AND g.principal_id IS NOT NULL
         RETURN DISTINCT g.principal_id AS id""",{'platform':platform_id})
     roles = await collect_role_context(collector, relevant_user_ids={row['id'] for row in users})
-    from app.integrations.entraid.services.consent_snapshot import stage_roles, cleanup
+    from app.integrations.entraid.services.consent_snapshot import cleanup, cleanup_unpublished, stage_roles
 
     role_snapshot = str(uuid.uuid4())
-    prior = neo4j.execute_query(
-        "MATCH (s:EntraIDConsentSnapshot {source_platform_id:$platform}) RETURN s.roles_snapshot_id AS roles",
-        {"platform": platform_id},
-    )
-    previous = prior[0]["roles"] if prior else None
     try:
         stage_roles(neo4j, roles, platform_id, role_snapshot)
         neo4j.execute_write(
@@ -167,5 +162,5 @@ async def refresh_user_role_context(collector, neo4j, platform_id):
     except Exception:
         cleanup(neo4j, platform_id, role_snapshot, "EntraIDDirectoryRoleAssignment")
         raise
-    cleanup(neo4j, platform_id, previous, "EntraIDDirectoryRoleAssignment")
+    cleanup_unpublished(neo4j, platform_id)
     return len(roles)

@@ -165,6 +165,29 @@ def test_group_members_batch_follows_pages_retries_throttled_and_skips_vanished(
     assert stats == {"vanished": 1, "unmodeled": 40, "retried": 1}
 
 
+def test_service_principal_groups_are_read_from_their_own_side():
+    seen = []
+
+    def handler(request):
+        subs = json.loads(request.content)["requests"]
+        seen.extend(sub["url"] for sub in subs)
+        return httpx.Response(200, json={"responses": [
+            {"id": sub["id"], "status": 200, "body": {"value": [{"id": "g1"}, {"id": "g2"}]}} for sub in subs]})
+
+    collector = object.__new__(EntraIDCollector)
+    collector.graph = graph(handler)
+
+    async def collect():
+        result = {}
+        async for chunk in collector.stream_group_members(["sp1", "sp2"], {}, side="service_principal"):
+            result.update(chunk)
+        return result
+
+    result = run(collect())
+    assert seen == [f"/servicePrincipals/{sp}/memberOf/microsoft.graph.group?$select=id&$top=999" for sp in ("sp1", "sp2")]
+    assert result["sp1"] == [{"member_id": "sp1", "group_id": g, "member_type": "service_principal"} for g in ("g1", "g2")]
+
+
 def test_prefetch_requests_next_page_before_caller_finishes():
     order = []
 
@@ -236,6 +259,41 @@ def test_throttling_honours_retry_after_and_authorization_errors_are_not_retried
     assert calls["n"] == 1
 
 
+def test_connection_closed_by_graph_is_sent_again_quietly(monkeypatch, caplog):
+    waits, calls = [], {"n": 0}
+
+    async def no_sleep(seconds):
+        waits.append(seconds)
+
+    monkeypatch.setattr(asyncio, "sleep", no_sleep)
+    goaway = "<ConnectionTerminated error_code:0, last_stream_id:2147483647, additional_data:None>"
+
+    def closing(times):
+        def handler(request):
+            calls["n"] += 1
+            if calls["n"] <= times:
+                raise httpx.RemoteProtocolError(goaway, request=request)
+            return httpx.Response(200, json={"ok": True})
+        return handler
+
+    with caplog.at_level("WARNING"):
+        assert run(graph(closing(3)).get("/x")) == {"ok": True}
+    assert calls["n"] == 4 and waits == [] and not caplog.records
+
+    # Closed again and again is a real failure: the usual retries, with a warning.
+    calls["n"] = 0
+    with caplog.at_level("WARNING"):
+        assert run(graph(closing(4)).get("/x")) == {"ok": True}
+    assert calls["n"] == 5 and len(waits) == 1 and len(caplog.records) == 1
+
+    def broken(request):
+        raise httpx.RemoteProtocolError("Server disconnected without sending a response.", request=request)
+
+    with pytest.raises(httpx.RemoteProtocolError):
+        run(graph(broken).get("/x"))
+    assert len(waits) == 1 + 4  # other protocol errors keep their five attempts with backoff
+
+
 def test_token_is_cached_and_refreshed_before_expiry():
     calls = []
     seen = []
@@ -302,7 +360,7 @@ def test_processor_names_non_graph_permissions_from_resource_service_principal()
 # ── Membership comparison ──────────────────────────────────────────────────────
 
 
-def sync_memberships(batches, batch, found=None, group_ids=("g1", "g2")):
+def sync_memberships(batches, batch, found=None, group_ids=("g1", "g2"), side="group"):
     from unittest.mock import AsyncMock, Mock
 
     from app.integrations.entraid.tasks.full_poll import FullEntraPollTask
@@ -316,7 +374,7 @@ def sync_memberships(batches, batch, found=None, group_ids=("g1", "g2")):
     connector = Mock(stream_group_members=members)
     connector.fetch_members_by_ids = AsyncMock(return_value=found or {"user": [], "group": [], "service_principal": []})
     return run(FullEntraPollTask._sync_memberships(
-        Mock(), "job", connector, batch, {"platform_id": 2}, "scan", list(group_ids)))
+        Mock(), "job", connector, batch, {"platform_id": 2}, "scan", list(group_ids), side=side))
 
 
 def edge(gid, member, kind="user"):
@@ -341,6 +399,22 @@ def test_memberships_write_only_differences_and_fetch_objects_created_mid_run():
     assert batch.create_group_membership_relationships_batch.call_args.args[0] == [edge("g1", "late")]
     assert {k: result[k] for k in ("seen", "added", "removed", "unresolved", "deleted_during_run")} == {
         "seen": 4, "added": 2, "removed": 1, "unresolved": 0, "deleted_during_run": 1}
+
+
+def test_service_principal_memberships_are_compared_from_their_side():
+    from unittest.mock import AsyncMock, Mock
+
+    batch = Mock()
+    batch.diff_principal_memberships = Mock(return_value=([edge("g1", "sp1", "service_principal"),
+                                                            edge("new-group", "sp1", "service_principal")], []))
+    batch.create_group_membership_relationships_batch = AsyncMock(return_value=1)
+    live = {"sp1": [edge("g1", "sp1", "service_principal"), edge("new-group", "sp1", "service_principal")]}
+
+    result = sync_memberships([live], batch, group_ids=["sp1"], side="service_principal")
+
+    batch.diff_group_memberships.assert_not_called()
+    batch.missing_members.assert_not_called()  # a group created mid-run waits for the next poll
+    assert {k: result[k] for k in ("seen", "added", "unresolved")} == {"seen": 2, "added": 1, "unresolved": 1}
 
 
 def test_failed_member_read_fails_the_sync():
@@ -376,12 +450,19 @@ def test_membership_diff_and_directory_sweep_on_neo4j():
             CREATE (c:EntraIDUser {object_id:'c', source_platform_id:$p, scan_marker:'new'})
             CREATE (g:EntraIDGroup {object_id:'g', source_platform_id:$p, scan_marker:'new'})
             CREATE (h:EntraIDGroup {object_id:'h', source_platform_id:$p, scan_marker:'new'})
-            CREATE (a)-[:MEMBER_OF]->(g) CREATE (b)-[:MEMBER_OF]->(g) CREATE (b)-[:MEMBER_OF]->(h)""",
+            CREATE (a)-[:MEMBER_OF]->(g) CREATE (b)-[:MEMBER_OF]->(g) CREATE (b)-[:MEMBER_OF]->(h)
+            CREATE (s:EntraIDServicePrincipal {object_id:'s', source_platform_id:$p})-[:MEMBER_OF]->(g)
+            CREATE (s)-[:MEMBER_OF]->(h)""",
             {"p": platform},
         )
-        live = {"g": [edge("g", "a"), edge("g", "c"), edge("g", "ghost")]}
+        # A group's member list leaves service principals out: s is neither added nor removed here.
+        live = {"g": [edge("g", "a"), edge("g", "c"), edge("g", "ghost"), edge("g", "s2", "service_principal")]}
         added, removed = service.diff_group_memberships(live, ctx)  # h was not read: untouched
         assert added == [edge("g", "c"), edge("g", "ghost")] and removed == [edge("g", "b")]
+        # From the service principal's side: still in g, left h, joined the unread group i.
+        sp = {"s": [edge("g", "s", "service_principal"), edge("i", "s", "service_principal")]}
+        assert service.diff_principal_memberships(sp, ctx) == (
+            [edge("i", "s", "service_principal")], [edge("h", "s", "service_principal")])
         assert service.missing_members(added, ctx) == ["ghost"]
         assert service.delete_group_memberships(removed, ctx) == 1
         assert run(service.create_group_membership_relationships_batch(added, ctx)) == 1
@@ -390,7 +471,8 @@ def test_membership_diff_and_directory_sweep_on_neo4j():
         swept = run(service.sweep_stale_directory_nodes("new", ctx))
         assert (swept[NODE_USER], swept[NODE_GROUP]) == (1, 0)      # b vanished from the directory
     finally:
-        neo.execute_write("MATCH (n {source_platform_id:$p}) WHERE n:EntraIDUser OR n:EntraIDGroup DETACH DELETE n", {"p": platform})
+        neo.execute_write("""MATCH (n {source_platform_id:$p}) WHERE n:EntraIDUser OR n:EntraIDGroup
+            OR n:EntraIDServicePrincipal DETACH DELETE n""", {"p": platform})
 
 
 @pytest.mark.skipif(not os.getenv("RUN_NEO4J_TESTS"), reason="requires live Neo4j")
@@ -438,3 +520,87 @@ def test_deleted_applications_are_swept_with_their_findings_and_credentials():
         neo.execute_write(
             """MATCH (n {source_platform_id:$p}) WHERE n:Persona OR n:RiskFinding OR n:Credential
                 OR n:EntraIDServicePrincipal OR n:EntraIDAppRegistration DETACH DELETE n""", tag)
+
+
+@pytest.mark.skipif(not os.getenv("RUN_NEO4J_TESTS"), reason="requires live Neo4j")
+def test_revoked_permissions_and_removed_secrets_of_remaining_apps_are_swept():
+    from dotenv import load_dotenv
+
+    load_dotenv(Path(__file__).resolve().parents[2] / ".env")
+    from app.db.neo4j import get_neo4j
+    from app.integrations.entraid.neo4j_batch_service import Neo4jBatchService
+
+    neo = get_neo4j()
+    service = Neo4jBatchService(neo)
+    platform = -int(uuid.uuid4().int % 1_000_000_000) - 1
+    tag = {"p": platform}
+    try:
+        neo.execute_write(
+            """CREATE (sp:EntraIDServicePrincipal {object_id:'sp', source_platform_id:$p})
+            CREATE (a:EntraIDAppRegistration {application_object_id:'a', source_platform_id:$p})
+            CREATE (other:EntraIDAppRegistration {application_object_id:'o', source_platform_id:$p})
+            CREATE (role:EntraIDAppRole {permission_id:'sweep-role-' + toString($p), last_seen_at:datetime()-duration('P1D')})
+            CREATE (fresh:EntraIDAppRole {permission_id:'sweep-fresh-' + toString($p), last_seen_at:datetime()})
+            CREATE (role)-[:DEFINED_BY {source_platform_id:$p, last_seen_at:datetime()-duration('P1D')}]->(sp)
+            CREATE (sp)-[:GRANTED_APP_ROLE {last_seen_at:datetime()-duration('P1D')}]->(role)
+            CREATE (a)-[:REQUESTS_PERMISSION {last_seen_at:datetime()-duration('P1D')}]->(role)
+            CREATE (a)-[:HAS_CREDENTIAL {last_seen_at:datetime()-duration('P1D')}]->
+                   (old:Credential:EntraIDClientSecret {key_id:'old', source_platform_id:$p})
+            CREATE (old)-[:HAS_FINDING]->(:RiskFinding {name:'old', source_platform_id:$p})
+            CREATE (a)-[:HAS_CREDENTIAL {last_seen_at:datetime()-duration('P1D')}]->
+                   (shared:Credential:EntraIDClientSecret {key_id:'shared', source_platform_id:$p})
+            CREATE (other)-[:HAS_CREDENTIAL {last_seen_at:datetime()+duration('PT1M')}]->(shared)""",
+            tag,
+        )
+        started = service.graph_time()
+        neo.execute_write(
+            """MATCH (a:EntraIDAppRegistration {application_object_id:'a', source_platform_id:$p})
+            CREATE (a)-[:HAS_CREDENTIAL {last_seen_at:datetime()}]->
+                   (:Credential:EntraIDCertificate {key_id:'new', source_platform_id:$p})""", tag)
+
+        assert service.sweep_stale_links(started, {"platform_id": platform}) == {
+            "GRANTED_APP_ROLE": 1, "REQUESTS_PERMISSION": 1, "HAS_CREDENTIAL": 2, "findings": 1, "credentials": 1,
+            "DEFINED_BY": 1}
+        # The role is now unused and old; a permission a poll wrote just now stays.
+        ids = [f"sweep-role-{platform}", f"sweep-fresh-{platform}"]
+        assert service.sweep_unused_permissions(started, only=ids) == {"permissions": 1, "findings": 0}
+        left = neo.execute_query(
+            "MATCH (c:Credential {source_platform_id:$p}) RETURN c.key_id AS id ORDER BY id", tag)
+        assert [r["id"] for r in left] == ["new", "shared"]
+    finally:
+        neo.execute_write(
+            """MATCH (n) WHERE n.source_platform_id = $p OR n.permission_id IN
+            ['sweep-role-' + toString($p), 'sweep-fresh-' + toString($p)] DETACH DELETE n""", tag)
+
+
+@pytest.mark.skipif(not os.getenv("RUN_NEO4J_TESTS"), reason="requires live Neo4j")
+def test_every_unpublished_consent_snapshot_is_removed_except_one_still_staging():
+    from dotenv import load_dotenv
+
+    load_dotenv(Path(__file__).resolve().parents[2] / ".env")
+    from app.db.neo4j import get_neo4j
+    from app.integrations.entraid.services.consent_snapshot import cleanup_unpublished
+
+    neo = get_neo4j()
+    platform = -int(uuid.uuid4().int % 1_000_000_000) - 1
+    tag = {"p": platform}
+    try:
+        neo.execute_write(
+            """CREATE (:EntraIDConsentSnapshot {source_platform_id:$p, snapshot_id:'now', roles_snapshot_id:'now',
+                       collected_at:datetime()-duration('PT1M'), roles_collected_at:datetime()-duration('PT1M')})
+            WITH 1 AS x UNWIND [['now', 'P0D'], ['previous', 'P1D'], ['left over', 'P30D']] AS s
+            CREATE (:EntraIDDelegatedGrant {source_platform_id:$p, snapshot_id:s[0], collected_at:datetime()-duration(s[1])})
+            CREATE (:EntraIDDirectoryRoleAssignment {source_platform_id:$p, snapshot_id:s[0], collected_at:datetime()-duration(s[1])})
+            WITH 1 AS x LIMIT 1
+            CREATE (:EntraIDDelegatedGrant {source_platform_id:$p, snapshot_id:'staging', collected_at:datetime()})""",
+            tag,
+        )
+        assert cleanup_unpublished(neo, platform) == 4
+        left = neo.execute_query(
+            """MATCH (g {source_platform_id:$p}) WHERE g:EntraIDDelegatedGrant OR g:EntraIDDirectoryRoleAssignment
+            RETURN labels(g)[0] AS label, g.snapshot_id AS id ORDER BY label, id""", tag)
+        assert [(r["label"], r["id"]) for r in left] == [
+            ("EntraIDDelegatedGrant", "now"), ("EntraIDDelegatedGrant", "staging"), ("EntraIDDirectoryRoleAssignment", "now")]
+    finally:
+        neo.execute_write("""MATCH (n {source_platform_id:$p}) WHERE n:EntraIDDelegatedGrant
+            OR n:EntraIDDirectoryRoleAssignment OR n:EntraIDConsentSnapshot DETACH DELETE n""", tag)

@@ -41,15 +41,17 @@ class ReportsTest(TestCase):
         self.assertEqual(summarize("risk-anatomy", groups)["metrics"]["Both sources assessed"], 0)
 
     def test_key_vault_access(self):
-        groups = [dict(n=2, kind="application", level="control", reach="management group", via="direct"),
-                  dict(n=3, kind="managed identity", level="control", reach="vault", via="direct"),
-                  dict(n=5, kind="application", level="read secrets", reach="vault", via="group"),
-                  dict(n=7, kind="application", level="keys only", reach="vault", via="direct")]
-        result = summarize(KEY_VAULT, groups)
-        self.assertEqual(list(result["metrics"].values()), [17, 5, 2, 5])
-        self.assertEqual(len(result["findings"]), 3)
-        self.assertEqual(len(summarize(KEY_VAULT, groups[3:])["findings"]), 0)
-        self.assertFalse(summarize(KEY_VAULT, [])["findings"])
-        query, _, filters = population(KEY_VAULT, {"level": "control", "reach": "vault", "risk": "high"})
-        self.assertIn(" WHERE level = $level AND reach = $reach", query)
-        self.assertEqual(filters, {"level": "control", "reach": "vault"})
+        from unittest.mock import patch
+
+        from app.api.v1 import reports
+        from tests.test_vault_access import model
+
+        with patch.object(reports, "vault_model", model):
+            everyone = reports.vault_report({})
+            self.assertEqual(everyone["metrics"], {"Principals": 3, "Can read secrets": 2, "Can control vaults": 1,
+                                                   "Control from MG or subscription": 1})
+            self.assertEqual(len(everyone["findings"]), 3)
+            # Unknown parameters are ignored; "can" is inclusive, "level" is the strongest only.
+            self.assertEqual(reports.vault_report({"can": "read secrets", "risk": "high"})["metrics"]["Principals"], 2)
+            self.assertEqual(reports.vault_report({"level": "read secrets"})["metrics"]["Principals"], 1)
+            self.assertFalse(reports.vault_report({"kind": "guest"})["findings"])

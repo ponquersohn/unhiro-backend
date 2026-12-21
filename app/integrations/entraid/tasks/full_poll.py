@@ -11,7 +11,7 @@ import asyncio
 import logging
 import uuid
 from time import monotonic
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Sequence, Set
 
 from app.db.neo4j import get_neo4j
 from app.db.postgres import SessionLocal
@@ -21,7 +21,7 @@ from app.workers.task_log import log_event
 from app.integrations.entraid.neo4j_batch_service import Neo4jBatchService
 from app.integrations.entraid.person import person_key
 from app.integrations.entraid.processor import EntraIdProcessor
-from app.integrations.entraid.services.entra_collector import EntraIDCollector
+from app.integrations.entraid.services.entra_collector import MS_GRAPH_APP_ID, EntraIDCollector
 from app.services.neo4j_service import Neo4jService
 
 logger = logging.getLogger(__name__)
@@ -286,8 +286,6 @@ class FullEntraPollTask(PlatformTask):
 
         for app in applications:
             app_id = app.get("app_id")
-            sp_info = sp_lookup.get(app_id) or {}
-            sp_object_id = sp_info.get("object_id")
 
             for resource in app.get("required_resource_access", []):
                 resource_app_id = resource.get("resource_app_id")
@@ -353,13 +351,35 @@ class FullEntraPollTask(PlatformTask):
                         "resource_app_id": api_app_id,
                         "perm_type": perm_type,
                     })
-                    # Realized on the service principal (only when consented)
-                    if admin_consent_granted and sp_object_id and permission_type == "Application":
-                        granted_edges.append({
-                            "sp_object_id": sp_object_id,
-                            "permission_id": permission_id,
-                            "perm_type": perm_type,
-                        })
+
+        # Granted application permissions come from the assignments themselves, not
+        # from what a registration requests: a managed identity has no registration,
+        # and an assignment stays in force after its request is removed.
+        for principal_id, assignments in app_role_assignments.items():
+            for assignment in assignments:
+                role_id = assignment.get("app_role_id")
+                if not role_id or principal_id not in full_sps:
+                    continue
+                resolved = await processor._resolve_permission(MS_GRAPH_APP_ID, role_id, "Role")
+                unique_permissions.setdefault((resolved.api_app_id, resolved.permission_id, resolved.permission_type), {
+                    "api_name": resolved.api_name,
+                    "permission_name": resolved.permission_name,
+                    "permission_type": resolved.permission_type,
+                    "permission_id": resolved.permission_id,
+                    "api_app_id": resolved.api_app_id,
+                    "description": resolved.description,
+                    "admin_consent_required": resolved.admin_consent_required,
+                })
+                defined_edges.append({
+                    "permission_id": resolved.permission_id,
+                    "resource_app_id": resolved.api_app_id,
+                    "perm_type": "application",
+                })
+                granted_edges.append({
+                    "sp_object_id": principal_id,
+                    "permission_id": resolved.permission_id,
+                    "perm_type": "application",
+                })
 
         perm_count = await batch_service.create_permission_nodes_batch(list(unique_permissions.values()))
         requests_count = await batch_service.create_requests_permission_relationships_batch(
@@ -413,6 +433,11 @@ class FullEntraPollTask(PlatformTask):
         if applications and full_sps:
             app_sweep = await asyncio.to_thread(
                 batch_service.sweep_stale_applications, writes_started, platform_context)
+            # Revoked permissions, dropped requests and removed secrets of apps that remain.
+            app_sweep["removed_links"] = await asyncio.to_thread(
+                batch_service.sweep_stale_links, writes_started, platform_context)
+            app_sweep["unused_permissions"] = await asyncio.to_thread(
+                batch_service.sweep_unused_permissions, writes_started)
 
         # 3.6 Owners: users + groups + person Personas + HAS_IDENTITY + OWNED_BY
         self.update_progress(task_id, "processing_owners", 84, "Processing owners")
@@ -473,7 +498,8 @@ class FullEntraPollTask(PlatformTask):
         )
         if sync_directory:
             directory_summary = await self._sync_directory(
-                task_id, connector, batch_service, platform_context, scan_id, sync_memberships
+                task_id, connector, batch_service, platform_context, scan_id, sync_memberships,
+                principal_ids=list(full_sps),
             )
             from app.integrations.entraid.services.guest_links import collect_homes
 
@@ -538,6 +564,7 @@ class FullEntraPollTask(PlatformTask):
     async def _sync_directory(
         self, task_id: str, connector: EntraIDCollector, batch_service,
         platform_context: Dict, scan_id: str, sync_memberships: bool,
+        principal_ids: Sequence[str] = (),
     ) -> Dict[str, Any]:
         """Bring users, groups and memberships in line with Entra.
 
@@ -576,7 +603,12 @@ class FullEntraPollTask(PlatformTask):
             started = monotonic()
             members = await self._sync_memberships(
                 task_id, connector, batch_service, platform_context, scan_id, group_ids)
-            state = "Complete" if members["unresolved"] == 0 else "Partial"
+            # Graph leaves service principals out of group member lists: read their groups.
+            principals = await self._sync_memberships(
+                task_id, connector, batch_service, platform_context, scan_id, list(principal_ids),
+                side="service_principal")
+            members["service_principals"] = principals
+            state = "Complete" if members["unresolved"] == 0 and principals["unresolved"] == 0 else "Partial"
             timings["memberships"] = round(monotonic() - started, 1)
 
         # Sweep only after a complete pull, so an interrupted run never deletes live data.
@@ -599,16 +631,18 @@ class FullEntraPollTask(PlatformTask):
 
     async def _sync_memberships(
         self, task_id: str, connector: EntraIDCollector, batch_service,
-        platform_context: Dict, scan_id: str, group_ids: List[str],
+        platform_context: Dict, scan_id: str, group_ids: List[str], side: str = "group",
     ) -> Dict[str, Any]:
-        """Read every group's members and apply only the differences."""
+        """Read every group's members (or every service principal's groups) and apply
+        only the differences."""
         counts: Dict[str, Any] = {"groups_compared": 0, "seen": 0, "added": 0, "removed": 0, "unresolved": 0}
         reads: Dict[str, int] = {}
         unwritten: List[Dict] = []
         write_lock = asyncio.Lock()  # edge writes lock shared member nodes; don't deadlock ourselves
 
         async def apply(live: Dict[str, List[Dict]]):
-            added, removed = await asyncio.to_thread(batch_service.diff_group_memberships, live, platform_context)
+            diff = batch_service.diff_group_memberships if side == "group" else batch_service.diff_principal_memberships
+            added, removed = await asyncio.to_thread(diff, live, platform_context)
             async with write_lock:
                 if removed:
                     counts["removed"] += await asyncio.to_thread(
@@ -617,13 +651,17 @@ class FullEntraPollTask(PlatformTask):
                     written = await _offload(
                         batch_service.create_group_membership_relationships_batch, added, platform_context)
                     counts["added"] += written
-                    if written < len(added):
+                    if side != "group":
+                        # A group created after the group list was read: the next poll adds it.
+                        counts["unresolved"] += len(added) - written
+                    elif written < len(added):
                         unwritten.extend(added)
             counts["groups_compared"] += len(live)
             counts["seen"] += sum(map(len, live.values()))
             self.update_progress(
                 task_id, "syncing_memberships", 92,
-                f"Compared {counts['groups_compared']:,} of {len(group_ids):,} groups")
+                f"Compared {counts['groups_compared']:,} of {len(group_ids):,} "
+                + ("groups" if side == "group" else "service principals' groups"))
 
         self.update_progress(task_id, "syncing_memberships", 92, "Comparing group memberships")
         pending: Dict[str, List[Dict]] = {}
@@ -638,7 +676,7 @@ class FullEntraPollTask(PlatformTask):
                     task.result()
 
         try:
-            async for groups in connector.stream_group_members(group_ids, reads):
+            async for groups in connector.stream_group_members(group_ids, reads, side=side):
                 pending.update(groups)
                 size += sum(map(len, groups.values()))
                 if size >= 50_000 or len(pending) >= 2_000:

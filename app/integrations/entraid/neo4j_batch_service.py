@@ -837,20 +837,96 @@ class Neo4jBatchService:
         logger.info(f"Stale-swept applications: {deleted}")
         return deleted
 
+    def sweep_stale_links(self, started, platform_context: Dict) -> Dict[str, int]:
+        """Remove granted and requested permissions and credentials of applications
+        that still exist but no longer have them, then credentials left without an
+        application, and stale "defined by" links.
+        Call ONLY after a poll wrote every application completely: anything it did
+        not touch since `started` is gone from Entra."""
+        params = {"platform_id": platform_context["platform_id"], "started": started}
+        removed: Dict[str, int] = {}
+        with self.conn.get_session() as session:
+            for owner, rel in ((NODE_SERVICE_PRINCIPAL, "GRANTED_APP_ROLE"),
+                               (NODE_APP_REGISTRATION, "REQUESTS_PERMISSION"),
+                               (NODE_APP_REGISTRATION, "HAS_CREDENTIAL")):
+                removed[rel] = session.run(
+                    f"""MATCH (:{owner} {{source_platform_id: $platform_id}})-[r:{rel}]->()
+                    WHERE r.last_seen_at IS NULL OR r.last_seen_at < $started
+                    CALL {{ WITH r DELETE r }} IN TRANSACTIONS OF 5000 ROWS""", params
+                ).consume().counters.relationships_deleted
+            orphan = """MATCH (c:Credential {source_platform_id: $platform_id})
+                WHERE (c:EntraIDCertificate OR c:EntraIDClientSecret) AND NOT ()-[:HAS_CREDENTIAL]->(c) """
+            removed["findings"] = session.run(
+                orphan + """MATCH (c)-[:HAS_FINDING]->(f:RiskFinding) WITH DISTINCT f
+                CALL { WITH f DETACH DELETE f } IN TRANSACTIONS OF 1000 ROWS""", params
+            ).consume().counters.nodes_deleted
+            removed["credentials"] = session.run(
+                orphan + "CALL { WITH c DETACH DELETE c } IN TRANSACTIONS OF 1000 ROWS", params
+            ).consume().counters.nodes_deleted
+            # Which API defines a permission: stale when this poll no longer saw it.
+            removed["DEFINED_BY"] = session.run(
+                f"""MATCH (:{NODE_APP_ROLE}|{NODE_OAUTH_SCOPE})-[r:DEFINED_BY {{source_platform_id: $platform_id}}]->()
+                WHERE r.last_seen_at IS NULL OR r.last_seen_at < $started
+                CALL {{ WITH r DELETE r }} IN TRANSACTIONS OF 5000 ROWS""", params
+            ).consume().counters.relationships_deleted
+        logger.info(f"Removed links no longer in Entra: {removed}")
+        return removed
+
+    def sweep_unused_permissions(self, started, only: Optional[List[str]] = None) -> Dict[str, int]:
+        """Delete permissions no app of any tenant requests or holds any more. The
+        catalog is shared, so a permission any poll wrote in the hour before `started`
+        stays: that poll may be about to connect it. `only` limits the sweep to some
+        permission IDs (tests)."""
+        unused = f"""MATCH (p:{NODE_APP_ROLE}|{NODE_OAUTH_SCOPE})
+            WHERE ($only IS NULL OR p.permission_id IN $only)
+            AND (p.last_seen_at IS NULL OR p.last_seen_at < $started - duration('PT1H'))
+            AND NOT ()-[:REQUESTS_PERMISSION|GRANTED_APP_ROLE|GRANTED_SCOPE|GRANTS_SCOPE]->(p) """
+        params = {"started": started, "only": only}
+        with self.conn.get_session() as session:
+            findings = session.run(
+                unused + """MATCH (p)-[:HAS_FINDING]->(f:RiskFinding) WITH DISTINCT f
+                CALL { WITH f DETACH DELETE f } IN TRANSACTIONS OF 1000 ROWS""", params
+            ).consume().counters.nodes_deleted
+            permissions = session.run(
+                unused + "CALL { WITH p DETACH DELETE p } IN TRANSACTIONS OF 1000 ROWS", params
+            ).consume().counters.nodes_deleted
+        logger.info(f"Removed {permissions} permissions no app uses")
+        return {"permissions": permissions, "findings": findings}
+
     def diff_group_memberships(self, live: Dict[str, List[Dict[str, Any]]], platform_context: Dict):
-        """Compare completely read groups with the graph → ``(added, removed)`` edges."""
-        wanted = {(gid, e["member_id"]): e for gid, edges in live.items() for e in edges}
+        """Compare completely read groups with the graph → ``(added, removed)`` edges.
+
+        Users and groups only: service principals are compared from their own side
+        (`diff_principal_memberships`), because a group's member list leaves them out."""
+        wanted = {(gid, e["member_id"]): e for gid, edges in live.items() for e in edges
+                  if e["member_type"] != "service_principal"}
         removed = []
         for row in self.conn.iter_query(
             f"""UNWIND $ids AS id
             MATCH (g:{NODE_GROUP} {{object_id: id, source_platform_id: $platform}})<-[:{REL_MEMBER_OF}]-(m)
+            WHERE NOT m:{NODE_SERVICE_PRINCIPAL}
             RETURN id, m.object_id AS member,
-                CASE WHEN m:{NODE_GROUP} THEN 'group'
-                     WHEN m:{NODE_SERVICE_PRINCIPAL} THEN 'service_principal' ELSE 'user' END AS type""",
+                CASE WHEN m:{NODE_GROUP} THEN 'group' ELSE 'user' END AS type""",
             {"ids": list(live), "platform": platform_context["platform_id"]},
         ):
             if wanted.pop((row["id"], row["member"]), None) is None:
                 removed.append({"group_id": row["id"], "member_id": row["member"], "member_type": row["type"]})
+        return list(wanted.values()), removed
+
+    def diff_principal_memberships(self, live: Dict[str, List[Dict[str, Any]]], platform_context: Dict):
+        """Compare the groups of completely read service principals with the graph →
+        ``(added, removed)`` edges."""
+        wanted = {(sp, e["group_id"]): e for sp, edges in live.items() for e in edges}
+        removed = []
+        for row in self.conn.iter_query(
+            f"""UNWIND $ids AS id
+            MATCH (:{NODE_SERVICE_PRINCIPAL} {{object_id: id, source_platform_id: $platform}})
+                  -[:{REL_MEMBER_OF}]->(g:{NODE_GROUP})
+            RETURN id, g.object_id AS grp""",
+            {"ids": list(live), "platform": platform_context["platform_id"]},
+        ):
+            if wanted.pop((row["id"], row["grp"]), None) is None:
+                removed.append({"group_id": row["grp"], "member_id": row["id"], "member_type": "service_principal"})
         return list(wanted.values()), removed
 
     def missing_members(self, edges: List[Dict[str, Any]], platform_context: Dict) -> List[str]:

@@ -21,6 +21,7 @@ TABLE_TASK_EXECUTION_LOGS = "task_execution_logs"
 
 # Worker management
 TABLE_WORKERS = "workers"
+TABLE_WORKER_SETTINGS = "worker_settings"
 
 # Credentials
 TABLE_CREDENTIALS = "credentials"
