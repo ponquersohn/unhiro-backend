@@ -9,17 +9,18 @@ from sqlalchemy import func
 
 from app.db.neo4j import get_neo4j
 from app.db.postgres import SessionLocal
-from app.integrations.azure.services import vault_access
+from app.integrations.azure.services import resource_access
+from app.integrations.azure.services.access_specs import SPECS
 from app.models.db.task_execution import TaskExecution
 
 router = APIRouter()
 CREDENTIAL = "credential-health"
 EXEC = "executive-overview"
-KEY_VAULT = "key-vault-access"
-REPORTS = ("identity-landscape", "risk-anatomy", "data-blast-radius", CREDENTIAL, EXEC, KEY_VAULT)
+ACCESS = tuple(spec.slug for spec in SPECS)
+REPORTS = ("identity-landscape", "risk-anatomy", "data-blast-radius", CREDENTIAL, EXEC, *ACCESS)
 # Reports over their own population (not personas): filters follow a WITH.
 OWN_POPULATION = (CREDENTIAL,)
-VAULT_FILTERS = ("kind", "level", "reach", "via", "status", "can")
+ACCESS_FILTERS = ("kind", "level", "reach", "via", "status", "can")
 FIELDS = {
     "kind": "kind", "risk": "risk_level", "direct": "direct_risk_level",
     "inherited": "inherited_risk_level", "radius": "data_blast_radius_level",
@@ -118,7 +119,7 @@ def aggregate(slug, params):
     return get_neo4j().execute_query(base + f" RETURN {fields}, count(*) AS n", parameters=filters)
 
 
-# ── Key vault access: computed in vault_access, from the same model everywhere ──
+# ── Access reports: computed in resource_access, from the same models everywhere ──
 
 def graph_version():
     """Changes whenever a task finishes, e.g. a pull, a link run or a risk evaluation."""
@@ -126,76 +127,69 @@ def graph_version():
         return db.query(func.max(TaskExecution.completed_at)).filter(TaskExecution.state == "SUCCESS").scalar()
 
 
-def vault_model():
-    return vault_access.current(graph_version())
+def access_models():
+    return resource_access.current(graph_version())
 
 
-def vault_filters(params):
-    return {k: params[k] for k in VAULT_FILTERS if params.get(k)}
+def access_model(slug):
+    if slug not in ACCESS:
+        raise HTTPException(404, "Unknown report")
+    return access_models()[slug]
 
 
-def vault_report(params):
-    model = vault_model()
-    rows = model.select(vault_filters(params))
-    total = len(rows)
-    read = sum(1 for r in rows if "read secrets" in r["can"])
-    control = [r for r in rows if "control" in r["can"]]
-    broad = sum(1 for r in control if r["level"] == "control" and r["reach"] in ("management group", "subscription"))
-    people = sum(1 for r in rows if r["kind"] in ("person", "guest"))
-    metrics = {"Principals": total, "Can read secrets": read, "Can control vaults": len(control),
-               "Control from MG or subscription": broad}
-    findings = [text for count, text in (
-        (broad, f"Review {broad} principals that control vaults from management group or subscription "
-                "level: they can give themselves access to every secret below."),
-        (len(control) - broad, f"Confirm the {len(control) - broad} other vault controllers are expected."),
-        (read, f"Check that {read} principals still need to read the secrets they can read."),
-        (people, f"{people} of them are people, mostly through groups: open a row to see the paths.")) if count]
-    return dict(groups=model.groups(vault_filters(params)), metrics=metrics, findings=findings,
+def access_filters(params):
+    return {k: params[k] for k in ACCESS_FILTERS if params.get(k)}
+
+
+def access_report(slug, params):
+    model = access_model(slug)
+    filters = access_filters(params)
+    metrics, findings = model.spec.summary(model, model.select(filters))
+    return dict(groups=model.groups(filters), metrics=metrics, findings=findings,
                 generated=datetime.now(timezone.utc))
 
 
-PRINCIPAL_COLUMNS = ["name", "kind", "level", "reach", "via", "status", "vaults", "read_vaults",
-                     "change_vaults", "control_vaults", "list_vaults", "paths", "app_id", "upn", "object_id"]
-PATH_COLUMNS = ["principal", "principal_kind", "principal_app_id", "principal_upn", "principal_object_id",
-                "grant", "type", "access", "scope", "scope_kind", "scope_arm_id", "via", "nested", "status",
-                "vaults", "vault_names"]
-
-
-@router.get("/key-vault-access/paths")
-def vault_paths(key: str = Query(..., max_length=200), vaults: int = Query(200, ge=0, le=5000)):
-    model = vault_model()
+@router.get("/{slug}/paths")
+def access_paths(slug: str, key: str = Query(..., max_length=200), limit: int = Query(200, ge=0, le=5000)):
+    model = access_model(slug)
     principal = model.by_key.get(key)
     if principal is None:
         raise HTTPException(404, "Not found in the current report")
-    return {"principal": principal, "paths": model.path_rows(key, vaults)}
+    return {"principal": principal, "paths": model.path_rows(key, limit)}
 
 
-@router.get("/key-vault-access/export")
-def vault_export(request: Request, what: str = Query("principals", pattern="^(principals|paths)$"),
-                 search: str = Query("", max_length=200)):
-    model = vault_model()
-    rows = model.select(vault_filters(request.query_params), search)
+@router.get("/{slug}/export")
+def access_export(slug: str, request: Request, what: str = Query("principals", pattern="^(principals|paths)$"),
+                  search: str = Query("", max_length=200)):
+    model = access_model(slug)
+    spec = model.spec
+    rows = model.select(access_filters(request.query_params), search)
+    columns = ["name", "kind", "level", "reach", "via", "status", spec.total,
+               *(level.field for level in spec.levels.values()), "paths", "app_id", "upn", "object_id"]
+    path_columns = ["principal", "principal_kind", "principal_app_id", "principal_upn", "principal_object_id",
+                    "grant", "type", "access", "scope", "scope_kind", "scope_arm_id", "via", "nested", "status",
+                    spec.total, spec.names]
 
     def lines():
         buffer = io.StringIO()
         writer = csv.writer(buffer)
-        writer.writerow(PRINCIPAL_COLUMNS if what == "principals" else PATH_COLUMNS)
+        writer.writerow(columns if what == "principals" else path_columns)
         for row in rows:
             if what == "principals":
-                writer.writerow([row.get(c) for c in PRINCIPAL_COLUMNS])
+                writer.writerow([row.get(c) for c in columns])
             else:
                 for path in model.path_rows(row["key"]):
                     writer.writerow([row["name"], row["kind"], row["app_id"], row["upn"], row["object_id"],
                                      path["grant"], path["type"], "; ".join(path["access"]), path["scope"],
                                      path["scope_kind"], path["scope_arm_id"], path["via"], path["nested"],
-                                     path["status"], path["vaults"], "; ".join(path["vault_names"])])
+                                     path["status"], path["resources"], "; ".join(path["resource_names"])])
             if buffer.tell() > 1 << 16:
                 yield buffer.getvalue()
                 buffer.seek(0)
                 buffer.truncate()
         yield buffer.getvalue()
 
-    name = f"key-vault-access-{what}-{datetime.now(timezone.utc):%Y%m%d}.csv"
+    name = f"{slug}-{what}-{datetime.now(timezone.utc):%Y%m%d}.csv"
     return StreamingResponse(lines(), media_type="text/csv",
                              headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
@@ -204,23 +198,23 @@ def vault_export(request: Request, what: str = Query("principals", pattern="^(pr
 def gallery():
     identities = aggregate(EXEC, {})
     own = {s: aggregate(s, {}) for s in OWN_POPULATION}
-    result = {s: summarize(s, own.get(s, identities)) for s in REPORTS if s != KEY_VAULT}
-    result[KEY_VAULT] = vault_report({})
+    result = {s: summarize(s, own.get(s, identities)) for s in REPORTS if s not in ACCESS}
+    result.update({s: access_report(s, {}) for s in ACCESS})
     return {s: result[s] for s in REPORTS}
 
 
 @router.get("/{slug}")
 def report(slug: str, request: Request):
-    if slug == KEY_VAULT:
-        return vault_report(request.query_params)
+    if slug in ACCESS:
+        return access_report(slug, request.query_params)
     return summarize(slug, aggregate(slug, request.query_params))
 
 
 @router.get("/{slug}/rows")
 def rows(slug: str, request: Request, search: str = Query("", max_length=200),
          page: int = Query(1, ge=1), size: int = Query(25, ge=1, le=100)):
-    if slug == KEY_VAULT:
-        found = vault_model().select(vault_filters(request.query_params), search)
+    if slug in ACCESS:
+        found = access_model(slug).select(access_filters(request.query_params), search)
         items = found[(page - 1) * size: page * size]
         return {"items": items, "more": len(found) > page * size, "total": len(found)}
     base, fields, filters = population(slug, request.query_params)

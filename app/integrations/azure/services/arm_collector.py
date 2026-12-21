@@ -25,6 +25,17 @@ DATASETS = {
 }
 
 
+# The few settings that decide which grants work, for the types whose access is reported.
+SETTINGS = """case(
+ type =~ 'microsoft.containerservice/managedclusters', bag_pack(
+  'disableLocalAccounts', properties.disableLocalAccounts, 'aadProfile', properties.aadProfile,
+  'privateCluster', properties.apiServerAccessProfile.enablePrivateCluster),
+ type =~ 'microsoft.storage/storageaccounts', bag_pack(
+  'allowSharedKeyAccess', properties.allowSharedKeyAccess, 'allowBlobPublicAccess', properties.allowBlobPublicAccess,
+  'publicNetworkAccess', properties.publicNetworkAccess, 'defaultAction', properties.networkAcls.defaultAction),
+ dynamic(null))"""
+
+
 class Expired(Exception):
     pass
 
@@ -107,7 +118,8 @@ class Arm:
                 + "/providers/Microsoft.ResourceGraph/resources?api-version=2022-10-01",
                 {
                     "subscriptions": [sub],
-                    "query": "Resources | order by id asc | project id,name,type,location,tags,sku,identity,clientId=properties.clientId,principalId=properties.principalId,resourceGroup,subscriptionId",
+                    "query": "Resources | order by id asc | project id,name,type,location,tags,sku,identity,clientId=properties.clientId,principalId=properties.principalId,resourceGroup,subscriptionId,settings="
+                    + SETTINGS,
                     "options": options,
                 },
             )

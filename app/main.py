@@ -68,12 +68,12 @@ async def lifespan(app: FastAPI):
     logger.info("Initializing Neo4j constraints")
     neo4j_conn.init_constraints()
 
-    # The key vault report takes a while to calculate: start before anyone asks.
+    # The access reports take a while to calculate: start before anyone asks.
     import threading
 
-    from app.api.v1.reports import vault_model
+    from app.api.v1.reports import access_models
 
-    threading.Thread(target=vault_model, name="vault-access-warmup", daemon=True).start()
+    threading.Thread(target=access_models, name="access-reports-warmup", daemon=True).start()
 
     logger.info("Application startup complete")
 

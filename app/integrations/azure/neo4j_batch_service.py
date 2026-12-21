@@ -58,6 +58,31 @@ def parent(arm):
     return "/".join(parts[:-2])
 
 
+def access_settings(kind, settings):
+    """Settings that decide which grants work on a cluster or storage account, with the
+    defaults Azure applies when they are not set."""
+    if not settings:
+        return {}
+    if kind.lower().endswith("/managedclusters"):
+        entra = settings.get("aadProfile") or {}
+        named = [*(entra.get("adminGroupObjectIDs") or []), *(entra.get("adminUsers") or [])]
+        return {
+            "settings_known": True,
+            "local_accounts": settings.get("disableLocalAccounts") is not True,
+            "entra": bool(entra),
+            "azure_rbac": entra.get("enableAzureRBAC") is True,
+            "admin_principals": sorted({p.lower() for p in named if isinstance(p, str)}),
+            "private_api": settings.get("privateCluster") is True,
+        }
+    return {
+        "settings_known": True,
+        "shared_key": settings.get("allowSharedKeyAccess") is not False,
+        "public_blobs": settings.get("allowBlobPublicAccess") is True,
+        "network_open": settings.get("publicNetworkAccess") in (None, "Enabled")
+        and settings.get("defaultAction") in (None, "Allow"),
+    }
+
+
 def normalize(platform, sub, dataset, item):
     arm = item["id"].lower().rstrip("/")
     if dataset == "role-definitions":
@@ -102,6 +127,7 @@ def normalize(platform, sub, dataset, item):
             or props.get("clientId")
             or item.get("clientId"),
             resource_group=arm.split("/")[4] if "/resourcegroups/" in arm else None,
+            **access_settings(kind, item.get("settings")),
         )
     if dataset == "subscriptions":
         row.update(tenant=item["tenantId"], state=item.get("state"))

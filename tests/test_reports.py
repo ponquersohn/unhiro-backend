@@ -2,7 +2,7 @@ from unittest import TestCase
 
 from fastapi import HTTPException
 
-from app.api.v1.reports import CREDENTIAL, EXEC, KEY_VAULT, population, summarize
+from app.api.v1.reports import CREDENTIAL, EXEC, population, summarize
 
 
 class ReportsTest(TestCase):
@@ -44,14 +44,15 @@ class ReportsTest(TestCase):
         from unittest.mock import patch
 
         from app.api.v1 import reports
-        from tests.test_vault_access import model
+        from tests.test_resource_access import model
 
-        with patch.object(reports, "vault_model", model):
-            everyone = reports.vault_report({})
+        vaults = "key-vault-access"
+        with patch.object(reports, "access_models", lambda: {vaults: model()}):
+            everyone = reports.access_report(vaults, {})
             self.assertEqual(everyone["metrics"], {"Principals": 3, "Can read secrets": 2, "Can control vaults": 1,
                                                    "Control from MG or subscription": 1})
             self.assertEqual(len(everyone["findings"]), 3)
             # Unknown parameters are ignored; "can" is inclusive, "level" is the strongest only.
-            self.assertEqual(reports.vault_report({"can": "read secrets", "risk": "high"})["metrics"]["Principals"], 2)
-            self.assertEqual(reports.vault_report({"level": "read secrets"})["metrics"]["Principals"], 1)
-            self.assertFalse(reports.vault_report({"kind": "guest"})["findings"])
+            self.assertEqual(reports.access_report(vaults, {"can": "read secrets", "risk": "high"})["metrics"]["Principals"], 2)
+            self.assertEqual(reports.access_report(vaults, {"level": "read secrets"})["metrics"]["Principals"], 1)
+            self.assertFalse(reports.access_report(vaults, {"kind": "guest"})["findings"])
