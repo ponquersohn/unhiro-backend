@@ -6,7 +6,7 @@ Schema Hierarchy:
 - BasePlatformRequest (base) -> EntraIDPlatformRequest, SystemPlatformRequest
 """
 
-from typing import Annotated, Literal, Optional, Union, get_args
+from typing import Annotated, List, Literal, Optional, Union, get_args
 
 from app.integrations.entraid.definition import EntraIDPlatform
 from app.integrations.system.definition import SystemPlatform
@@ -68,6 +68,21 @@ class EntraIDConfigRequest(PlatformConfigRequest):
         True, title="Sync group memberships",
         description="Read who belongs to each group, so access through groups can be resolved.",
         json_schema_extra={"ui": {"section": "Directory", "when": {"sync_users_and_groups": True}}},
+    )
+    collect_attributes: bool = Field(
+        False, title="Collect additional attributes",
+        description="Extra standard fields, last sign-in, on-premises extension attributes 1-15, directory extensions "
+        "and custom security attributes of service principals and app registrations, and of users and groups when "
+        "the whole directory is read. Saved on each object as extra_<name>. Custom security attributes need "
+        "CustomSecAttributeAssignment.Read.All, last sign-in AuditLog.Read.All.",
+        json_schema_extra={"ui": {"section": "Attributes"}},
+    )
+    attribute_names: List[str] = Field(
+        default_factory=list, title="Only these attributes",
+        description="Graph names, one per line, for example employeeType, extensionAttribute1, signInActivity, "
+        "customSecurityAttributes.Security or extension_<app id>_costCenter. A name keeps everything under it. "
+        "Leave empty for all.",
+        json_schema_extra={"ui": {"section": "Attributes", "when": {"collect_attributes": True}}},
     )
 
 

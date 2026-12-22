@@ -73,6 +73,8 @@ class StaticTokenCredential:
 class EntraIDCollector:
     """Collector for EntraID application registration and directory data."""
 
+    attributes = None  # additional attributes to keep (`attributes.Plan`)
+
     def __init__(
         self,
         tenant_id: Optional[str] = None,
@@ -80,7 +82,9 @@ class EntraIDCollector:
         client_secret: Optional[str] = None,
         access_token: Optional[str] = None,
         credential=None,
+        attributes=None,
     ):
+        self.attributes = attributes
         self._service_principal_cache: Dict[str, Optional[Dict[str, Any]]] = {}
         self._delegated_grants: List[Dict[str, Any]] = []
         if credential is None:
@@ -181,25 +185,41 @@ class EntraIDCollector:
 
     async def _collect_all_apps_streaming(self) -> List[Dict[str, Any]]:
         applications: List[Dict[str, Any]] = []
+        raw: Dict[str, Dict[str, Any]] = {}
         page_count = 0
         async for page in self.graph.pages("/applications?$top=999"):
             page_count += 1
             applications.extend(self._serialize_application(app) for app in page)
+            if self.attributes:
+                raw.update((app.get("id"), app) for app in page)
             log_event(logger, f"App registrations page {page_count}: {len(page)} read, {len(applications)} in total")
         log_event(logger, f"App registrations read: {len(applications)}")
+        if self.attributes:
+            # Directory extensions only come when selected by name.
+            if self.attributes.extensions["application"]:
+                async for page in self.graph.pages(
+                    f"/applications?$top=999&$select=id{self.attributes.select('application')}"
+                ):
+                    for row in page:
+                        raw.setdefault(row.get("id"), {}).update(row)
+            for app in applications:
+                app["extra"] = self.attributes.extract("application", raw.get(app["id"]) or {})
         return applications
 
     async def collect_all_service_principals(self) -> Dict[str, Dict[str, Any]]:
         """All service principals keyed by object id (for SP nodes)."""
         service_principals: Dict[str, Dict[str, Any]] = {}
         page_count = 0
+        extra = self.attributes.select("service_principal") if self.attributes else ""
         async for page in self.graph.pages(
             "/servicePrincipals?$top=999&$select=id,appId,displayName,servicePrincipalType,"
-            "accountEnabled,appRoleAssignmentRequired,appOwnerOrganizationId"
+            "accountEnabled,appRoleAssignmentRequired,appOwnerOrganizationId" + extra
         ):
             page_count += 1
             for sp in page:
                 data = self._serialize_service_principal(sp)
+                if self.attributes:
+                    data["extra"] = self.attributes.extract("service_principal", sp)
                 service_principals[data["id"]] = data
             log_event(logger, f"Service principals page {page_count}: {len(page)} read, {len(service_principals)} in total")
         log_event(logger, f"Service principals read: {len(service_principals)}")
@@ -433,9 +453,15 @@ class EntraIDCollector:
         """Yield ``('page', [user_dict, ...])`` for every page of directory users."""
         page_count = 0
         total = 0
-        async for page in self.graph.pages(f"/users?$select={USER_SELECT}&$top=999", prefetch=True):
+        plan = self.attributes
+        select = USER_SELECT + (plan.select("user") if plan else "")
+        top = plan.page_size("user") if plan else 999
+        async for page in self.graph.pages(f"/users?$select={select}&$top={top}", prefetch=True):
             page_count += 1
             users = [self._user(u) for u in page]
+            if plan:
+                for user, row in zip(users, page):
+                    user["extra"] = plan.extract("user", row)
             total += len(users)
             log_event(logger, f"Users page {page_count}: {len(users)} read, {total} in total")
             yield ("page", users)
@@ -444,9 +470,15 @@ class EntraIDCollector:
     async def stream_group_list(self):
         """Yield lists of group dicts (no members), 999 per page."""
         total = 0
-        async for page in self.graph.pages(f"/groups?$select={GROUP_SELECT}&$top=999", prefetch=True):
+        plan = self.attributes
+        select = GROUP_SELECT + (plan.select("group") if plan else "")
+        async for page in self.graph.pages(f"/groups?$select={select}&$top=999", prefetch=True):
             total += len(page)
-            yield [self._group(g) for g in page]
+            groups = [self._group(g) for g in page]
+            if plan:
+                for group, row in zip(groups, page):
+                    group["extra"] = plan.extract("group", row)
+            yield groups
         log_event(logger, f"Groups read: {total}")
 
     def _member_edges(self, gid: str, rows: List[Dict], stats: Dict[str, int]) -> List[Dict[str, str]]:

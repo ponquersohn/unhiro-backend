@@ -38,6 +38,8 @@ class EntraIdConfig(BaseModel):
         description="Pull group memberships (MEMBER_OF edges); only when "
         "sync_users_and_groups is enabled.",
     )
+    collect_attributes: bool = Field(False, description="Keep additional Entra attributes (services/attributes.py).")
+    attribute_names: List[str] = Field(default_factory=list, description="Graph names to keep; empty keeps all.")
 
     class Config:
         """Allow extra fields for backward compatibility with old configs."""

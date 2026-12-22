@@ -4,7 +4,7 @@ Pydantic schemas for REST API resource responses.
 Defines response models for apps, permissions, users, groups, etc.
 """
 
-from typing import Any, List, Optional
+from typing import Any, Dict, List, Optional
 
 from pydantic import BaseModel, field_validator
 
@@ -125,6 +125,9 @@ class AppRegistrationSummary(BaseModel):
 
 class AppRegistrationDetail(AppRegistrationBase):
     """Detailed schema with nested resources."""
+
+    # Additional Entra attributes ({name, value}), when the platform collects them.
+    attributes: List[Dict[str, Any]] = []
 
     permissions: Optional[List["PermissionSummary"]] = None
     owners: Optional[List["OwnerSummary"]] = None
@@ -310,6 +313,9 @@ class ServicePrincipalSummary(ServicePrincipalFacts):
 class ServicePrincipalDetail(ServicePrincipalFacts, ServicePrincipalBase):
     """Detailed service principal schema."""
 
+    # Additional Entra attributes ({name, value}), when the platform collects them.
+    attributes: List[Dict[str, Any]] = []
+
     app_owner_organization_id: Optional[str] = None
     identity_id: Optional[str] = None
     findings: List[ServicePrincipalFinding] = []
@@ -390,6 +396,9 @@ class UserSummary(UserDirectoryFields):
 class UserDetail(UserBase):
     """Detailed user schema."""
 
+    # Additional Entra attributes ({name, value}), when the platform collects them.
+    attributes: List[Dict[str, Any]] = []
+
     data_blast_radius_reasons: Optional[List[str]] = None
     data_blast_radius_evaluated_at: Optional[str] = None
     group_count: int = 0
@@ -458,6 +467,9 @@ class GroupSummary(BaseModel):
 
 class GroupDetail(GroupBase):
     """Detailed group schema."""
+
+    # Additional Entra attributes ({name, value}), when the platform collects them.
+    attributes: List[Dict[str, Any]] = []
 
     owned_apps_count: Optional[int] = None
     owned_apps: Optional[List[AppRegistrationSummary]] = None
