@@ -142,7 +142,10 @@ class FullEntraPollTask(PlatformTask):
             "tenant_id": tenant_id,
         }
 
-        connector = self._connector = EntraIDCollector(credential=credential)
+        from app.integrations.entraid.services.attributes import plan_for
+
+        attributes = plan_for(cfg)
+        connector = self._connector = EntraIDCollector(credential=credential, attributes=attributes)
 
         neo4j_service = Neo4jService(get_neo4j())
         batch_service = Neo4jBatchService(neo4j_service.conn)
@@ -152,6 +155,8 @@ class FullEntraPollTask(PlatformTask):
         # ── Phase 1: Parallel collection ──────────────────────────────────
         self.update_progress(task_id, "downloading", 10, "Downloading data from Microsoft Graph")
 
+        if attributes:
+            await attributes.prepare(connector.graph)
         resources = await connector.collect_all_resources_parallel()
         full_sps = resources["full_service_principals"]
 
@@ -239,6 +244,7 @@ class FullEntraPollTask(PlatformTask):
                 continue
             rec = application_registration_props(app)
             rec["home_tenant_id"] = platform_context.get("tenant_id")
+            rec["extra"] = app.get("extra")
             if rec.get("application_object_id"):
                 app_registrations.append(rec)
                 application_app_ids.append(app_id)
@@ -517,6 +523,14 @@ class FullEntraPollTask(PlatformTask):
         contains_count = await batch_service.create_contains_relationships_batch(platform_context)
         logger.info(f"[Task {task_id}] CONTAINS: {contains_count}")
 
+        # Attributes no longer collected are removed; users and groups only carry
+        # them when the whole directory is read.
+        unread = ["user", "group", "service_principal", "application"] if not attributes else (
+            [] if sync_directory else ["user", "group"])
+        cleared = await asyncio.to_thread(batch_service.clear_extra_attributes, unread, platform_id) if unread else 0
+        if attributes:
+            attributes.report()
+
         self.update_progress(task_id, "finalizing", 95, "Finalizing")
 
         result = {
@@ -554,6 +568,7 @@ class FullEntraPollTask(PlatformTask):
                 },
                 "scope": {"contains": contains_count},
                 "directory": directory_summary or {"synced": False},
+                "attributes": {**attributes.summary(), "cleared": cleared} if attributes else {"collected": False, "cleared": cleared},
             },
         }
 

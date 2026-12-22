@@ -12,6 +12,8 @@ from app.integrations.entraid.api.schemas.resources import (
 )
 from fastapi import APIRouter, Depends, HTTPException, Query
 
+from app.integrations.entraid.services.attributes import stored
+
 router = APIRouter()
 
 # Where the application is defined. Entra gives only the owner's tenant ID, and
@@ -277,6 +279,7 @@ def get_service_principal(object_id: str, platform_id: Optional[int] = None):
         )
 
     return ServicePrincipalDetail(
+        attributes=stored(neo4j, "EntraIDServicePrincipal", "object_id", r["object_id"], r.get("source_platform_id")),
         direct_risk_level=r.get("direct_risk_level"),
         inherited_risk_level=r.get("inherited_risk_level"),
         exposure_risk_level=r.get("exposure_risk_level"),

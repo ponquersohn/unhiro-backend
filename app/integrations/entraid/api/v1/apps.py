@@ -15,6 +15,8 @@ from app.integrations.entraid.api.schemas.resources import (
 )
 from fastapi import APIRouter, Depends, HTTPException, Query
 
+from app.integrations.entraid.services.attributes import stored
+
 router = APIRouter()
 
 GRID_FIELDS = {
@@ -421,6 +423,7 @@ def get_app(app_id: str, platform_id: Optional[int] = None):
     delegated_grants, delegated_grants_total = app_delegations(neo4j, app_id, r.get("source_platform_id"))
 
     return AppRegistrationDetail(
+        attributes=stored(neo4j, "EntraIDAppRegistration", "app_id", r["app_id"], r.get("source_platform_id")),
         source_platform_id=r.get("source_platform_id"),
         direct_risk_level=r.get("direct_risk_level"),
         inherited_risk_level=r.get("inherited_risk_level"),

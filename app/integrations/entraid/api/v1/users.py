@@ -8,6 +8,8 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
+from app.integrations.entraid.services.attributes import stored
+
 router = APIRouter()
 
 GRID_FIELDS = {
@@ -192,6 +194,7 @@ def get_user(object_id: str, platform_id: Optional[int] = None):
     ]
 
     return UserDetail(
+        attributes=stored(neo4j, "EntraIDUser", "object_id", r["object_id"], r.get("source_platform_id")),
         direct_risk_level=r.get("direct_risk_level"),
         inherited_risk_level=r.get("inherited_risk_level"),
         exposure_risk_level=r.get("exposure_risk_level"),

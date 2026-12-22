@@ -65,6 +65,53 @@ class Neo4jBatchService:
         result = self.conn.execute_query(query, params)
         return result[0]["count"] if result else 0
 
+    # ── Additional attributes (see services/attributes.py) ──────────────────
+
+    EXTRA_LABELS = {
+        "user": (NODE_USER, "object_id"),
+        "group": (NODE_GROUP, "object_id"),
+        "service_principal": (NODE_SERVICE_PRINCIPAL, "object_id"),
+        "application": (NODE_APP_REGISTRATION, "application_object_id"),
+    }
+
+    def write_extra_attributes(self, kind: str, rows: List[Dict[str, Any]], platform_id: Any) -> int:
+        """Replace each node's `extra_*` properties with `rows` ({id, keys, names, props, dates}).
+
+        Rows only come from full listings: objects read elsewhere (owners, late
+        members) carry no `extra` and keep what they had.
+        """
+        if not rows or platform_id is None:
+            return 0
+        label, key = self.EXTRA_LABELS[kind]
+        query = f"""
+        UNWIND $nodes AS row
+        MATCH (n:{label} {{{key}: row.id, source_platform_id: $platform}})
+        FOREACH (k IN [k IN coalesce(n.extra_keys, []) WHERE NOT k IN row.keys] | SET n[k] = null)
+        SET n += row.props,
+            n.extra_keys = CASE WHEN size(row.keys) = 0 THEN null ELSE row.keys END,
+            n.extra_names = CASE WHEN size(row.keys) = 0 THEN null ELSE row.names END
+        // Graph timestamps are stored as native DateTime, like every other temporal.
+        FOREACH (k IN row.dates | SET n[k] = datetime(n[k]))
+        RETURN count(n) AS count
+        """
+        return self._run_count_chunked(query, rows, chunk_size=5_000, extra_params={"platform": platform_id})
+
+    def _extra_rows(self, records: List[Dict[str, Any]], id_field: str = "id") -> List[Dict[str, Any]]:
+        return [{"id": r.get(id_field), **r["extra"]} for r in records if r.get("extra") is not None and r.get(id_field)]
+
+    def clear_extra_attributes(self, kinds: List[str], platform_id: Any) -> int:
+        """Remove every `extra_*` property of these kinds, for a platform that stopped collecting them."""
+        total = 0
+        for kind in kinds:
+            label, _ = self.EXTRA_LABELS[kind]
+            total += self._run_count(f"""
+            MATCH (n:{label} {{source_platform_id: $platform}}) WHERE n.extra_keys IS NOT NULL
+            FOREACH (k IN n.extra_keys | SET n[k] = null)
+            SET n.extra_keys = null, n.extra_names = null
+            RETURN count(n) AS count
+            """, {"platform": platform_id})
+        return total
+
     def _run_count_chunked(
         self, query: str, rows: List[Dict[str, Any]], chunk_size: int = 10_000,
         key: str = "nodes", extra_params: Optional[Dict[str, Any]] = None,
@@ -176,6 +223,7 @@ class Neo4jBatchService:
         RETURN count(s) AS count
         """
         count = self._run_count(query, {"nodes": nodes})
+        self.write_extra_attributes("service_principal", self._extra_rows(service_principals), int_props.get("source_platform_id"))
         logger.info(f"Created/updated {count} service principal nodes")
         return count
 
@@ -219,6 +267,8 @@ class Neo4jBatchService:
         RETURN count(a) AS count
         """
         count = self._run_count(query, {"nodes": nodes})
+        self.write_extra_attributes("application", self._extra_rows(app_registrations, "application_object_id"),
+                                    int_props.get("source_platform_id"))
         logger.info(f"Created/updated {count} app registration nodes")
         return count
 
@@ -262,6 +312,7 @@ class Neo4jBatchService:
         RETURN count(u) AS count
         """
         count = self._run_count_chunked(query, nodes, chunk_size=10_000)
+        self.write_extra_attributes("user", self._extra_rows(users), int_props.get("source_platform_id"))
         logger.info(f"Created/updated {count} user nodes")
         return count
 
@@ -300,6 +351,7 @@ class Neo4jBatchService:
         RETURN count(g) AS count
         """
         count = self._run_count_chunked(query, nodes, chunk_size=10_000)
+        self.write_extra_attributes("group", self._extra_rows(groups), int_props.get("source_platform_id"))
         logger.info(f"Created/updated {count} group nodes")
         return count
 
