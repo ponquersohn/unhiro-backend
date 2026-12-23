@@ -48,7 +48,9 @@ WITH want,need,s,collect({{a:a,up:up}}) AS targets
 MATCH (s)<-[:AT_SCOPE]-(x:AzureRoleAssignment)-[:GRANTS_ROLE]->(r)
 WHERE need IN r.capabilities AND NOT ($require_confirmation AND {_potential("x")})
 MATCH (g)-[:HAS_AZURE_ASSIGNMENT]->(x)
-WHERE EXISTS {{ MATCH (:DirectoryCoverage {{source_platform_id:g.source_platform_id,memberships:'Complete'}}) }}
+WHERE EXISTS {{ MATCH (dc:DirectoryCoverage {{source_platform_id:g.source_platform_id}})
+ WHERE dc.memberships='Complete' OR (dc.unread_only AND NOT EXISTS {{
+  MATCH (:EntraIDGroup {{source_platform_id:g.source_platform_id,members_current:false}})-[:MEMBER_OF*0..6]->(g) }}) }}
 UNWIND targets AS target
 WITH want,need,target.a AS a,target.up AS up,x,r,g
 WHERE NOT EXISTS {{ MATCH (a)<-[:CONTAINS*0..10]-(ds)<-[:DENIES_AT]-(d:AzureDenyAssignment)

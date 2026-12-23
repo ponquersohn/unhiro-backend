@@ -68,6 +68,7 @@ def scope_of(requests: Set[str]) -> Optional[str]:
 def link_all(db, conn, progress: Callable[[str, int, str], None]) -> Dict[str, Any]:
     from app.integrations.active_directory import links as directory
     from app.integrations.azure.neo4j_batch_service import link_principals
+    from app.integrations.azure.services import authorization
     from app.models.db import Platform
     from app.services import people
     from app.services.blast_radius import calculate as blast_radius
@@ -83,9 +84,13 @@ def link_all(db, conn, progress: Callable[[str, int, str], None]) -> Dict[str, A
         blast_radius.calculate(conn, db)
     progress("azure", 70, "Connecting Azure access to Entra accounts")
     azure = db.query(Platform).filter_by(platform_type="azure", enabled=True).all()
+    authorized = {}
     for platform in azure:
         link_principals(conn, platform.id, platform.config["linked_platform_id"], platform.config["managed_identities"])
-    report["azure"] = {"platforms": len(azure)}
+        # An Entra poll may have completed (or lost) the group memberships the
+        # Azure access flags depend on: set them again from stored coverage.
+        authorized[platform.id] = authorization.refresh(db, conn, platform)
+    report["azure"] = {"platforms": len(azure), "authorization": authorized}
     progress("names", 90, "Updating identity names")
     refresh_identity_names(conn)
     return report

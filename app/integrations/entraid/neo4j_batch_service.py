@@ -994,6 +994,20 @@ class Neo4jBatchService:
                     {"ids": ids[i:i + 10_000], "platform": platform_context["platform_id"]})]
         return missing
 
+    def flag_unread_groups(self, group_ids: List[str], platform_context: Dict) -> int:
+        """Mark groups whose member list could not be read this poll (`members_current =
+        false`); their MEMBER_OF edges are the last ones read. Clears earlier marks."""
+        platform = platform_context["platform_id"]
+        self.conn.execute_write(
+            f"""MATCH (g:{NODE_GROUP} {{source_platform_id: $platform}}) WHERE g.members_current IS NOT NULL
+                REMOVE g.members_current""", {"platform": platform})
+        if not group_ids:
+            return 0
+        rows = self.conn.execute_query(
+            f"""UNWIND $ids AS id MATCH (g:{NODE_GROUP} {{object_id: id, source_platform_id: $platform}})
+                SET g.members_current = false RETURN count(g) AS n""", {"ids": group_ids, "platform": platform})
+        return rows[0]["n"] if rows else 0
+
     def delete_group_memberships(self, edges: List[Dict[str, Any]], platform_context: Dict) -> int:
         """Remove MEMBER_OF edges that no longer exist in Entra."""
         labels = {"user": NODE_USER, "group": NODE_GROUP, "service_principal": NODE_SERVICE_PRINCIPAL}

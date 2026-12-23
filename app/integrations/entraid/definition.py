@@ -38,7 +38,10 @@ class EntraIdConfig(BaseModel):
         description="Pull group memberships (MEMBER_OF edges); only when "
         "sync_users_and_groups is enabled.",
     )
-    collect_attributes: bool = Field(False, description="Keep additional Entra attributes (services/attributes.py).")
+    collect_attributes: bool = Field(False, description=(
+        "Keep additional Entra attributes. Sign-in activity, leave dates and custom security attributes "
+        "also need AuditLog.Read.All, User-LifeCycleInfo.Read.All and CustomSecAttributeAssignment.Read.All; "
+        "each is skipped without it."))
     attribute_names: List[str] = Field(default_factory=list, description="Graph names to keep; empty keeps all.")
 
     class Config:
@@ -83,7 +86,8 @@ class EntraIdDefinition(PlatformDefinition):
     platform_type: str = "entraid"
     display_name: str = "Azure EntraID"
     version: str = "1.0.0"
-    description: str = "Microsoft Azure Active Directory / EntraID"
+    description: str = ("Microsoft Entra ID directory, apps and access. Needs the Directory.Read.All "
+                        "application permission; read only (see docs/required-permissions.md).")
     default_task: Optional[PlatformTask] = FullEntraPollTask()
     available_tasks: List[PlatformTask] = [FullEntraPollTask()]
 

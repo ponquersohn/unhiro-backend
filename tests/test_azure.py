@@ -449,6 +449,7 @@ def test_interrupted_scan_resumes_and_forbidden_never_publishes(monkeypatch):
         "automatic_risk": False,
     }
     graph = Mock()
+    graph.execute_query.return_value = []  # no directory coverage yet
     monkeypatch.setattr(poll, "get_neo4j", lambda: graph)
     monkeypatch.setattr(poll, "correlate", Mock())
     monkeypatch.setattr(role_grants, "classify", Mock())

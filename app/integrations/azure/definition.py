@@ -63,7 +63,8 @@ class AzureDefinition(PlatformDefinition):
     platform_type = "azure"
     display_name = "Microsoft Azure"
     version = "1.0.0"
-    description = "Azure Resource Manager inventory and access"
+    description = ("Azure Resource Manager inventory and access. Needs the Reader role at the tenant root "
+                   "management group (or on each subscription); read only.")
     default_task = FullAzurePollTask()
     available_tasks: ClassVar = [default_task]
 

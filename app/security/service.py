@@ -289,7 +289,11 @@ def sources():
                   CASE WHEN platform_type = 'azure' THEN json_build_object(
                       'subscriptions', COALESCE(config->'subscriptions', '[]'::json),
                       'linked_platform_id', config->'linked_platform_id'
-                  ) ELSE '{}'::json END AS config
+                  ) ELSE '{}'::json END AS config,
+                  (SELECT max(e.completed_at) FROM task_executions e JOIN tasks t ON t.id = e.task_id
+                    WHERE t.platform_id = platforms.id AND e.state = 'SUCCESS') AS last_success_at,
+                  (SELECT e.state FROM task_executions e JOIN tasks t ON t.id = e.task_id
+                    WHERE t.platform_id = platforms.id ORDER BY e.created_at DESC LIMIT 1) AS last_state
            FROM platforms WHERE platform_type IN ('azure','entraid','active_directory') ORDER BY id"""
     )
     return dict(items=items, total=len(items))
