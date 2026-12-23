@@ -31,6 +31,18 @@ class InventoryGridParams:
                     raise ValueError()
                 operation = model.get("type")
                 key = f"grid_{i}"
+                if kind == "tags":
+                    # A list of tags: any one of them matches.
+                    if operation in ("blank", "notBlank"):
+                        clauses.append(f"size(coalesce({expression}, [])) {'=' if operation == 'blank' else '>'} 0")
+                        continue
+                    value = model.get("filter")
+                    operators = {"contains": "CONTAINS", "equals": "=", "startsWith": "STARTS WITH", "endsWith": "ENDS WITH"}
+                    if not isinstance(value, str):
+                        raise ValueError()
+                    clauses.append(f"any(t IN coalesce({expression}, []) WHERE t {operators[operation]} ${key})")
+                    params[key] = value.strip().lower()
+                    continue
                 if operation in ("blank", "notBlank"):
                     blank = f"({expression} IS NULL OR toString({expression}) = '')"
                     clauses.append(blank if operation == "blank" else f"NOT {blank}")

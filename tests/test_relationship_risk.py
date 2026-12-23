@@ -95,7 +95,7 @@ def test_control_tiers_and_persona_order():
     engine._evaluate_rule = evaluate
     engine._upsert_findings = write
     engine._clear_stale_findings = lambda run: events.append(("cleanup", engine.phase))
-    with patch("app.db.permission_catalog_migration.reconcile", return_value={}), patch(
+    with patch("app.db.permission_catalog_migration.reconcile", return_value={}), patch("app.services.tagging.apply_all", return_value={}), patch(
         "app.integrations.entraid.services.permission_statement_resolver.resolve",
         return_value={"edges": {}},
     ):

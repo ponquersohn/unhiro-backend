@@ -60,6 +60,8 @@ CORE = [
         "Inventory, investigation and reporting",
         True,
     ),
+    ("tags.view", "View Tags and Tag Rules", "Inventory, investigation and reporting", True),
+    ("tags.manage", "Tag Objects by Hand", "Inventory, investigation and reporting", False),
     (
         "workbench.execute",
         "Execute Workbench Queries",
@@ -79,6 +81,8 @@ CORE = [
         False,
     ),
     ("risk.rules.manage", "Manage Risk Rules", "Risk administration", False),
+    ("tags.rules.manage", "Manage Tag Rules", "Risk administration", False),
+    ("tags.rules.cypher", "Write Cypher Tag Rules", "Risk administration", False),
     ("risk.rules.test", "Test Risk Rules", "Risk administration", False),
     ("risk.rules.restore", "Restore Built-in Risk Rules", "Risk administration", False),
     ("risk.evaluate", "Run and Cancel Risk Evaluations", "Risk administration", False),

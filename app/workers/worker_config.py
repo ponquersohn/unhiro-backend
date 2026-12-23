@@ -28,6 +28,7 @@ app.conf.update(
         "app.integrations.system.tasks.TestTask": {"queue": "default"},
         "app.integrations.system.tasks.TestFailingTask": {"queue": "default"},
         "app.integrations.risk.tasks.risk_evaluation.evaluate_risk": {"queue": "default"},
+        "app.integrations.risk.tasks.tagging.apply_tags": {"queue": "default"},
     },
     task_queues=(
         Queue("high_priority", routing_key="high"),
@@ -53,6 +54,7 @@ app.conf.update(
         "app.integrations.system.tasks",
         "app.integrations.entraid.tasks",
         "app.integrations.risk.tasks.risk_evaluation",
+        "app.integrations.risk.tasks.tagging",
         "app.workers.scheduler_task",
     ],
 )

@@ -613,7 +613,9 @@ def test_azure_refresh_does_not_run_graph_rules_or_global_cleanup():
                             builtin=True,name="azure_public_vault")
     entra = SimpleNamespace(id="graph", requires_rule_ids=[],platform_type="entraid",
                             builtin=True,name="entra_fixture")
-    engine._run_stages(run, [azure, entra])
+    with patch("app.services.tagging.apply_all", return_value={}) as tags:
+        engine._run_stages(run, [azure, entra])
+    assert tags.call_args.kwargs["kinds"] == ("azure",)
     engine._evaluate_rule.assert_called_once_with(azure, set())
     sweeps = [call.args[0] for call in graph.execute_query.call_args_list if "DETACH DELETE" in call.args[0]]
     assert sweeps and all("MATCH (e:AzureRiskTarget)" in query for query in sweeps)

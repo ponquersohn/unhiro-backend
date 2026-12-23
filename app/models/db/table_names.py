@@ -33,3 +33,7 @@ TABLE_RISK_SNAPSHOT = "risk_snapshot"
 TABLE_RISK_SNAPSHOT_OBJECTS = "risk_snapshot_objects"
 TABLE_PERMISSION_RISK_STATEMENTS = "permission_risk_statements"
 TABLE_BLAST_RADIUS_RULES = "blast_radius_rules"
+
+# Tagging
+TABLE_TAG_RULES = "tag_rules"
+TABLE_ENTITY_TAGS = "entity_tags"

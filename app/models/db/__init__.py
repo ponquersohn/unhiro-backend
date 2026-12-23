@@ -8,6 +8,7 @@ from app.models.db.platform import Platform
 from app.models.db.risk_evaluation_run import RiskEvaluationRun
 from app.models.db.risk_snapshot import RiskSnapshot, RiskSnapshotObject
 from app.models.db.rule_definition import RuleDefinition
+from app.models.db.tag import EntityTag, TagRule
 from app.models.db.task import Task
 from app.models.db.task_execution import TaskExecution
 from app.models.db.task_execution_log import TaskExecutionLog
@@ -22,6 +23,8 @@ __all__ = [
     "RiskSnapshot",
     "RiskSnapshotObject",
     "RuleDefinition",
+    "EntityTag",
+    "TagRule",
     "Task",
     "TaskExecution",
     "TaskExecutionLog",
