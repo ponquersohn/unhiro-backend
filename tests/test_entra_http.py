@@ -17,6 +17,7 @@ from urllib.parse import unquote
 import httpx
 import pytest
 
+from app.integrations.entraid.services import entra_collector as collector_module
 from app.integrations.entraid.services.entra_collector import USER_DIRECTORY_FIELDS, EntraIDCollector
 from app.integrations.entraid.services.graph_http import GraphError, GraphHttp, GraphObject
 
@@ -162,10 +163,11 @@ def test_group_members_batch_follows_pages_retries_throttled_and_skips_vanished(
     assert by_group["busy"] == [("u9", "user")]
     assert "gone" not in by_group
     assert by_group["g39"] == [("child", "group")]
-    assert stats == {"vanished": 1, "unmodeled": 40, "retried": 1, "restarted": 0}
+    assert stats == {"vanished": 1, "unmodeled": 40, "retried": 1, "restarted": 0, "requeued": 0, "unread": []}
 
 
-def test_expired_next_page_link_reads_the_group_again_from_the_start():
+def test_expired_next_page_link_reads_the_group_again_from_the_start(monkeypatch):
+    monkeypatch.setattr(collector_module, "RESTART_DELAYS", (0.0,))
     calls = []
 
     def handler(request):
@@ -196,6 +198,69 @@ def test_expired_next_page_link_reads_the_group_again_from_the_start():
     result = run(collect())
     assert [e["member_id"] for e in result["big"]] == ["u1", "u2"]  # the first read is dropped
     assert calls[1] == "/groups/big/members?$select=id&$top=999" and stats["restarted"] == 1
+
+
+def _members_of(handler, ids, stats):
+    collector = object.__new__(EntraIDCollector)
+    collector.graph = graph(handler)
+
+    async def collect():
+        result = {}
+        async for chunk in collector.stream_group_members(ids, stats):
+            result.update(chunk)
+        return result
+
+    return run(collect())
+
+
+def _first_page(request, gid, link):
+    sub = json.loads(request.content)["requests"][0]
+    return httpx.Response(200, json={"responses": [{"id": sub["id"], "status": 200, "body": {
+        "value": [{"@odata.type": "#microsoft.graph.user", "id": f"{gid}-1"}], "@odata.nextLink": link}}]})
+
+
+def test_member_list_that_keeps_expiring_is_left_unread_and_the_rest_is_read(monkeypatch):
+    monkeypatch.setattr(collector_module, "RESTART_DELAYS", (0.0,))
+    monkeypatch.setattr(collector_module, "PAGE_RESTARTS", 2)
+    expired = httpx.Response(400, json={"error": {"code": "Directory_ExpiredPageToken", "message": "expired"}})
+
+    def handler(request):
+        url = unquote(str(request.url))
+        if request.method == "POST":
+            ids = [json.loads(request.content)["requests"][i]["url"].split("/")[2] for i in range(2)]
+            return httpx.Response(200, json={"responses": [
+                {"id": "0", "status": 200, "body": {"value": [{"@odata.type": "#microsoft.graph.user", "id": "a"}],
+                 "@odata.nextLink": f"https://graph.microsoft.com/v1.0/groups/{ids[0]}/members?$skiptoken=x"}},
+                {"id": "1", "status": 200, "body": {"value": [{"@odata.type": "#microsoft.graph.user", "id": "b"}]}},
+            ]})
+        if "skiptoken" in url:
+            return expired
+        return httpx.Response(200, json={"value": [{"@odata.type": "#microsoft.graph.user", "id": "a"}],
+                                         "@odata.nextLink": "https://graph.microsoft.com/v1.0/groups/huge/members?$skiptoken=y"})
+
+    stats = {}
+    result = _members_of(handler, ["huge", "small"], stats)
+    assert list(result) == ["small"]  # the unread group is not reported, so its edges stay
+    assert stats["unread"] == ["huge"] and stats["restarted"] == 2
+
+
+def test_next_page_link_that_waited_too_long_is_not_used(monkeypatch):
+    monkeypatch.setattr(collector_module, "LINK_MAX_AGE", -1.0)
+    calls = []
+
+    def handler(request):
+        url = unquote(str(request.url))
+        if request.method == "POST":
+            return _first_page(request, "g", "https://graph.microsoft.com/v1.0/groups/g/members?$skiptoken=old")
+        calls.append(url.split("/v1.0")[-1])
+        return httpx.Response(200, json={"value": [{"@odata.type": "#microsoft.graph.user", "id": "g-1"},
+                                                   {"@odata.type": "#microsoft.graph.user", "id": "g-2"}]})
+
+    stats = {}
+    result = _members_of(handler, ["g"], stats)
+    assert calls == ["/groups/g/members?$select=id&$top=999"]
+    assert [e["member_id"] for e in result["g"]] == ["g-1", "g-2"]
+    assert stats["requeued"] == 1 and stats["restarted"] == 0
 
 
 def test_service_principal_groups_are_read_from_their_own_side():

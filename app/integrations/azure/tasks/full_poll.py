@@ -16,6 +16,7 @@ from app.workers.base_task import BaseTask
 from .. import temporary
 from ..neo4j_batch_service import correlate, publish
 from ..services.arm_collector import DATASETS, Arm, Expired, Incomplete
+from ..services import authorization
 
 
 class AzurePollValidationError(ValueError):
@@ -268,6 +269,7 @@ class FullAzurePollTask(PlatformTask):
                         for future in jobs.values():
                             future.cancel()
 
+        directory = None
         for i, sub, pending in prefetch():
             states = {}
             report[sub] = {
@@ -304,50 +306,10 @@ class FullAzurePollTask(PlatformTask):
                     )
                     states[dataset] = stage(sub, dataset, pending[dataset].result)
             if not probe:
-                linked = db.get(Platform, cfg["linked_platform_id"])
-                membership = graph.execute_query(
-                    """MATCH (d:DirectoryCoverage {source_platform_id:$linked})
-                       RETURN d.memberships AS state""", {"linked":cfg["linked_platform_id"]})
-                directory = (
-                    cfg["groups"]
-                    and linked.config.get("sync_users_and_groups", False)
-                    and linked.config.get("sync_group_memberships", True)
-                    and membership == [{"state":"Complete"}]
-                )
-                coverage = (
-                    "Complete"
-                    # PIM needs a licence some tenants lack; without it only
-                    # potential access is unknown.
-                    if all(
-                        v == "Available"
-                        for k, v in states.items()
-                        if k != "role-eligibilities"
-                    )
-                    and hierarchy == "Available"
-                    and directory
-                    else "Partial"
-                )
-                auth = (
-                    all(
-                        states[k] == "Available"
-                        for k in ("role-assignments", "role-definitions", "denies")
-                    )
-                    and directory
-                )
-                graph.execute_write(
-                    """MATCH (n:AzureObject {source_platform_id:$p,subscription:$sub})
-                CALL { WITH n
-                    SET n.coverage=$coverage,n.authorization_complete=$auth AND (NOT n:AzureKeyVault OR $vault),
-                    n.vault_current=$vault }
-                IN TRANSACTIONS OF 500 ROWS""",
-                    {
-                        "p": p,
-                        "sub": sub,
-                        "coverage": coverage,
-                        "auth": auth,
-                        "vault": states["key-vaults"] == "Available",
-                    },
-                )
+                if directory is None:  # the same for every subscription of this poll
+                    directory = authorization.directory_ready(db, graph, cfg, p)
+                coverage, auth, vault = authorization.flags(states, hierarchy, directory)
+                authorization.write(graph, p, sub, coverage, auth, vault)
                 save_timing()
         if not probe:
             # Management groups and role definitions are shared by the tenant, so

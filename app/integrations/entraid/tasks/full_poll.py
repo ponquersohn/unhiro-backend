@@ -613,7 +613,7 @@ class FullEntraPollTask(PlatformTask):
         timings["groups"] = round(monotonic() - started, 1)
 
         summary: Dict[str, Any] = {"synced": True, "users": users_written, "groups": groups_written}
-        state, members = "Disabled", {}
+        state, members, other_gaps = "Disabled", {}, False
         if sync_memberships:
             started = monotonic()
             members = await self._sync_memberships(
@@ -623,7 +623,13 @@ class FullEntraPollTask(PlatformTask):
                 task_id, connector, batch_service, platform_context, scan_id, list(principal_ids),
                 side="service_principal")
             members["service_principals"] = principals
-            state = "Complete" if members["unresolved"] == 0 and principals["unresolved"] == 0 else "Partial"
+            unread = members["reads"]["unread"]
+            other_gaps = bool(members["unresolved"] or principals["unresolved"] or principals["reads"]["unread"])
+            state = "Partial" if unread or other_gaps else "Complete"
+            # Groups whose member list kept expiring keep their previous members and are
+            # flagged, so consumers can skip only what depends on them (see coverage.py).
+            await asyncio.to_thread(batch_service.flag_unread_groups, unread, platform_context)
+            members["unread_groups"] = len(unread)
             timings["memberships"] = round(monotonic() - started, 1)
 
         # Sweep only after a complete pull, so an interrupted run never deletes live data.
@@ -635,10 +641,13 @@ class FullEntraPollTask(PlatformTask):
         # No per-edge scan marker: every edge left in the graph was compared this run.
         batch_service.conn.execute_write(
             """MERGE (d:DirectoryCoverage {source_platform_id:$platform})
-               SET d.memberships=$state,d.seen=$seen,d.resolved=$resolved,d.collected_at=datetime()
+               SET d.memberships=$state,d.seen=$seen,d.resolved=$resolved,d.collected_at=datetime(),
+                   d.unread_groups=$unread,d.unread_only=$unread_only
                REMOVE d.scan_marker,d.mode,d.full_sync_at,d.users_delta_link,d.groups_delta_link""",
             {"platform": platform_context["platform_id"], "state": state, "seen": members.get("seen", 0),
-             "resolved": members.get("seen", 0) - members.get("unresolved", 0)},
+             "resolved": members.get("seen", 0) - members.get("unresolved", 0),
+             "unread": members.get("unread_groups", 0),
+             "unread_only": state == "Partial" and not other_gaps},
         )
         summary.update(membership_collection=state, memberships=members, seconds=timings)
         logger.info(f"[Task {task_id}] Directory: {summary}")

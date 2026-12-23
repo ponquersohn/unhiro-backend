@@ -25,8 +25,14 @@ from .graph_http import (GraphError, GraphHttp, GraphObject,  # noqa: F401 - re-
 logger = logging.getLogger(__name__)
 
 MS_GRAPH_APP_ID = "00000003-0000-0000-c000-000000000000"
-# How often a member list is read again from the start after its next-page link expired.
-PAGE_RESTARTS = 3
+# How often a member list is read again from the start after its next-page link expired,
+# and how long to wait before each new start. A list still unread after that is left
+# as it was in the graph and reported, rather than failing the poll.
+PAGE_RESTARTS = 5
+RESTART_DELAYS = (2.0, 10.0, 30.0, 60.0, 120.0)
+# A next-page link queued longer than this is not used: Graph may have expired it, and
+# reading the first page again is cheaper than a restart.
+LINK_MAX_AGE = 60.0
 
 # Stored because lists filter on them, rules may read them, or account matching
 # needs them. Everything else about a user is read live (`live_details.py`).
@@ -505,11 +511,11 @@ class EntraIDCollector:
             return f"/groups/{key}/members?$select=id&$top=999"
         return f"/servicePrincipals/{key}/memberOf/microsoft.graph.group?$select=id&$top=999"
 
-    async def _members_batch(self, group_ids: List[str], stats: Dict[str, int], side: str = "group"):
+    async def _members_batch(self, group_ids: List[str], stats: Dict[str, Any], side: str = "group"):
         """First page of up to 20 member lists through one $batch call.
 
         Returns ``(complete, follow)``: lists fully read, and ``(key, path, edges,
-        delay)`` for lists with more pages or a throttled/failed sub-request.
+        delay, queued_at)`` for lists with more pages or a throttled/failed sub-request.
         Objects deleted since the listing (404) appear in neither.
         """
         paths = [self._member_path(side, gid) for gid in group_ids]
@@ -525,7 +531,7 @@ class EntraIDCollector:
             if status == 200 and isinstance(body.get("value"), list):
                 edges = self._read_edges(side, gid, body["value"], stats)
                 if body.get("@odata.nextLink"):
-                    follow.append((gid, body["@odata.nextLink"], edges, 0.0))
+                    follow.append((gid, body["@odata.nextLink"], edges, 0.0, monotonic()))
                 else:
                     complete[gid] = edges
             elif status == 404:
@@ -536,18 +542,22 @@ class EntraIDCollector:
                     delay = float((sub.get("headers") or {}).get("Retry-After") or 0)
                 except ValueError:
                     delay = 0.0
-                follow.append((gid, paths[i], [], min(delay, 120.0)))
+                follow.append((gid, paths[i], [], min(delay, 120.0), monotonic()))
             else:
                 error = body.get("error") or {}
                 raise GraphError(status, error.get("code", ""), error.get("message", ""))
         return complete, follow
 
     async def _members_rest(self, gid: str, path: str, edges: List[Dict[str, str]], delay: float,
-                            stats: Dict[str, int], side: str = "group"):
+                            queued: float, stats: Dict[str, Any], side: str = "group"):
         """Remaining member pages of one group. A next-page link that expired before
-        it was used is read again from the first page."""
+        it was used is read again from the first page; a list that keeps expiring is
+        reported in ``stats["unread"]`` and left out, so its edges stay as they were."""
         if delay:
             await asyncio.sleep(delay)
+        if path.startswith("https://") and monotonic() - queued > LINK_MAX_AGE:
+            stats["requeued"] += 1
+            path, edges = self._member_path(side, gid), []
         for attempt in range(PAGE_RESTARTS + 1):
             try:
                 async for page in self.graph.pages(path, prefetch=True):
@@ -557,21 +567,28 @@ class EntraIDCollector:
                 if exc.response_status_code == 404:
                     stats["vanished"] += 1
                     return {}, []
-                if exc.code != "Directory_ExpiredPageToken" or attempt == PAGE_RESTARTS:
+                if exc.code != "Directory_ExpiredPageToken":
                     raise
+                if attempt == PAGE_RESTARTS:
+                    stats["unread"].append(gid)
+                    logger.warning(f"Member list of {side} {gid} kept expiring; keeping its previous members")
+                    return {}, []
                 stats["restarted"] += 1
+                await asyncio.sleep(RESTART_DELAYS[min(attempt, len(RESTART_DELAYS) - 1)])
                 path, edges = self._member_path(side, gid), []
 
-    async def stream_group_members(self, group_ids: List[str], stats: Dict[str, int],
+    async def stream_group_members(self, group_ids: List[str], stats: Dict[str, Any],
                                    concurrency: int = 32, batch_size: int = 20, side: str = "group"):
         """Yield ``{group_id: edges}`` for completely read groups, as reads complete.
 
         A group appears once, with all its members, so a caller may treat anything
         absent from its list as removed. Large groups continue as their own tasks
-        and start before new batches, so they overlap the rest of the run.
+        and start before new batches, so they overlap the rest of the run. Groups
+        that could not be read are listed in ``stats["unread"]`` and never yielded.
         """
-        for key in ("vanished", "unmodeled", "retried", "restarted"):
+        for key in ("vanished", "unmodeled", "retried", "restarted", "requeued"):
             stats.setdefault(key, 0)
+        stats.setdefault("unread", [])
         chunks = iter([group_ids[i:i + batch_size] for i in range(0, len(group_ids), batch_size)])
         # Oldest first: a next-page link that waits too long expires.
         follow: deque = deque()
