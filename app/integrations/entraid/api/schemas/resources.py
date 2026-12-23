@@ -80,6 +80,7 @@ class AppRegistrationBase(BaseModel):
 
 
 class AppRegistrationSummary(BaseModel):
+    unhiro_tags: List[str] = []
     direct_risk_level: Optional[str] = None
     inherited_risk_level: Optional[str] = None
     exposure_risk_level: Optional[str] = None
@@ -294,6 +295,7 @@ class ServicePrincipalOwner(BaseModel):
 
 
 class ServicePrincipalSummary(ServicePrincipalFacts):
+    unhiro_tags: List[str] = []
     direct_risk_level: Optional[str] = None
     inherited_risk_level: Optional[str] = None
     exposure_risk_level: Optional[str] = None
@@ -379,6 +381,7 @@ class UserBase(UserDirectoryFields):
 
 
 class UserSummary(UserDirectoryFields):
+    unhiro_tags: List[str] = []
     direct_risk_level: Optional[str] = None
     inherited_risk_level: Optional[str] = None
     exposure_risk_level: Optional[str] = None
@@ -452,6 +455,7 @@ class GroupBase(BaseModel):
 
 
 class GroupSummary(BaseModel):
+    unhiro_tags: List[str] = []
     direct_risk_level: Optional[str] = None
     inherited_risk_level: Optional[str] = None
     exposure_risk_level: Optional[str] = None

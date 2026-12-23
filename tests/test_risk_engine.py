@@ -49,7 +49,9 @@ class RiskEngineTests(unittest.TestCase):
         engine._clear_stale_findings = Mock(side_effect=lambda run: events.append("clear"))
         engine._aggregate_risk_scores = Mock(return_value=0)
         run = SimpleNamespace(id="run")
-        with patch("app.db.permission_catalog_migration.reconcile", return_value={}) as migrate:
+        with patch("app.db.permission_catalog_migration.reconcile", return_value={}) as migrate, patch(
+            "app.services.tagging.apply_all", return_value={}
+        ):
             engine.execute(run)
             migrate.assert_called_once_with(db, neo)
         self.assertEqual(

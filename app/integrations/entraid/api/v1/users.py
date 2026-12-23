@@ -13,6 +13,7 @@ from app.integrations.entraid.services.attributes import stored
 router = APIRouter()
 
 GRID_FIELDS = {
+    "unhiro_tags": ("u.unhiro_tags", "tags"),
     "direct_risk_level": ("u.direct_risk_level", "text"),
     "inherited_risk_level": ("u.inherited_risk_level", "text"),
     "exposure_risk_level": ("u.exposure_risk_level", "text"),
@@ -94,6 +95,7 @@ def list_users(
            u.exposure_risk_level as exposure_risk_level,
            u.risk_coverage as risk_coverage,
            u.risk_level as risk_level,
+           u.unhiro_tags as unhiro_tags,
            u.source_platform_id as source_platform_id
     {grid_order}
     SKIP {pagination.skip} LIMIT {pagination.limit}
@@ -118,6 +120,7 @@ def list_users(
             display_name=r["display_name"],
             mail=r.get("mail"),
             source_platform_id=r.get("source_platform_id"),
+            unhiro_tags=r.get("unhiro_tags") or [],
             direct_risk_level=r.get("direct_risk_level"),
             inherited_risk_level=r.get("inherited_risk_level"),
             exposure_risk_level=r.get("exposure_risk_level"),

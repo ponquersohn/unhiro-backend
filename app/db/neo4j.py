@@ -293,6 +293,14 @@ class Neo4jConnection:
                 f"CREATE INDEX {label}_id IF NOT EXISTS FOR (n:{label}) ON (n.object_id,n.source_platform_id)"
                 for label in ("ADUser", "ADComputer", "ADGroup")
             ],
+            # Tag runs clear what they did not write (app/services/tagging.py)
+            *[
+                f"CREATE INDEX {label}_unhiro_tags IF NOT EXISTS FOR (n:{label}) ON (n.unhiro_tags_stamp)"
+                for label in (
+                    "EntraIDUser", "EntraIDGroup", "EntraIDServicePrincipal", "EntraIDAppRegistration",
+                    "AzureObject", "ADObject", "Persona",
+                )
+            ],
             # Finds the Entra account synced from an on-premises one
             "CREATE INDEX entraid_user_on_premises_sid IF NOT EXISTS FOR (u:EntraIDUser) ON (u.on_premises_security_identifier)",
             # ── Lookup indexes ───────────────────────────────────────────────

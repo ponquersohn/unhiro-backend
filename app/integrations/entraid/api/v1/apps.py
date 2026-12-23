@@ -20,6 +20,7 @@ from app.integrations.entraid.services.attributes import stored
 router = APIRouter()
 
 GRID_FIELDS = {
+    "unhiro_tags": ("a.unhiro_tags", "tags"),
     "direct_risk_level": ("a.direct_risk_level", "text"),
     "inherited_risk_level": ("a.inherited_risk_level", "text"),
     "exposure_risk_level": ("a.exposure_risk_level", "text"),
@@ -154,6 +155,7 @@ def list_apps(
            a.inherited_risk_level as inherited_risk_level,
            a.exposure_risk_level as exposure_risk_level,
            a.risk_coverage as risk_coverage,
+           a.unhiro_tags as unhiro_tags,
            a.source_platform_id as source_platform_id
     """
 
@@ -244,6 +246,7 @@ def list_apps(
             last_seen_at=r.get("last_seen_at"),
             source_tenant_id=r.get("source_tenant_id"),
             source_platform_id=r.get("source_platform_id"),
+            unhiro_tags=r.get("unhiro_tags") or [],
             direct_risk_level=r.get("direct_risk_level"),
             inherited_risk_level=r.get("inherited_risk_level"),
             exposure_risk_level=r.get("exposure_risk_level"),

@@ -27,7 +27,11 @@ BOOLEAN = (
     "password_never_expires", "password_not_required", "is_domain_controller", "has_laps", "security_enabled",
     "enrollee_supplies_subject", "requires_manager_approval", "blocks_policy_inheritance", "acl_protected",
 )
-FIELDS = {**{k: (f"n.{k}", "text") for k in TEXT}, **{k: (f"n.{k}", "boolean") for k in BOOLEAN}}
+FIELDS = {
+    **{k: (f"n.{k}", "text") for k in TEXT},
+    **{k: (f"n.{k}", "boolean") for k in BOOLEAN},
+    "unhiro_tags": ("n.unhiro_tags", "tags"),
+}
 COLUMNS = ", ".join(f".{name}" for name in (*FIELDS, "object_id", "object_type", "source_platform_id"))
 SEARCH = ("display_name", "sam_account_name", "user_principal_name", "mail", "employee_id", "dns_host_name", "sid")
 

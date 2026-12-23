@@ -142,8 +142,30 @@ def refresh_builtin_blast_radius_rules(db: Session) -> None:
     db.commit()
 
 
+def refresh_builtin_tag_rules(db: Session) -> None:
+    from app.db.seed_tag_rules import BUILTIN_TAG_RULES
+    from app.models.db.tag import TagRule
+
+    by_name = {r["name"]: r for r in BUILTIN_TAG_RULES}
+    existing = {r.name: r for r in db.query(TagRule).filter(TagRule.builtin.is_(True))}
+    for name, row in existing.items():
+        if name not in by_name:
+            db.delete(row)
+    for name, data in by_name.items():
+        row = existing.get(name)
+        if row is None:
+            # Off until someone switches them on; later refreshes keep that choice.
+            db.add(TagRule(builtin=True, enabled=False, **data))
+            continue
+        for field, value in data.items():
+            if field not in (row.customized_fields or []) and getattr(row, field) != value:
+                setattr(row, field, value)
+    db.commit()
+
+
 def refresh_all(db: Session) -> None:
     refresh_builtin_rules(db)
+    refresh_builtin_tag_rules(db)
     refresh_builtin_permission_statements(db)
     refresh_builtin_blast_radius_rules(db)
     refresh_example_queries(db)

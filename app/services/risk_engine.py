@@ -278,6 +278,13 @@ class RiskEngine:
             stats["permission_catalog"] = reconcile(self.db, self.neo4j)
             permissions = resolve(self.neo4j, self.db, check=self._check_cancelled)
             stats["permission_edges"] = dict(permissions["edges"])
+        # Tags first, so risk rules can read them.
+        progress("tagging")
+        from app.services.tagging import apply_all as apply_tags
+
+        stats["tags"] = apply_tags(
+            self.db, self.neo4j, check=self._check_cancelled, kinds=("azure",) if self.incremental else None
+        )
         required = {dep for r in ordered for dep in r.requires_rule_ids or []}
         matches = {}
         control_matches = {}

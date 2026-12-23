@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager
 from app.api.v1 import reports, dashboard, graph, health, identities, live_details, workbench
 from app.api.v1 import permission_risk as permission_risk_api
 from app.api.v1 import risk as risk_api
+from app.api.v1 import tags as tags_api
 from app.api.v1.settings import credentials as settings_credentials
 from app.api.v1.settings import executions as settings_executions
 from app.api.v1.settings import platforms as settings_platforms
@@ -108,6 +109,7 @@ app.include_router(settings_executions.router, prefix=settings.API_PREFIX, tags=
 app.include_router(settings_workers.router, prefix=settings.API_PREFIX, tags=["Workers"])
 app.include_router(risk_api.router, prefix=settings.API_PREFIX, tags=["Risk Engine"])
 app.include_router(permission_risk_api.router, prefix=settings.API_PREFIX, tags=["Permission Risk"])
+app.include_router(tags_api.router, prefix=settings.API_PREFIX, tags=["Tags"])
 
 # Cross-platform identity browser (read-only)
 app.include_router(identities.router, prefix=f"{settings.API_PREFIX}/identities", tags=["Identities"])

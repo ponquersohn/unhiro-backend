@@ -233,6 +233,7 @@ def inventory(label):
             "arm_id", "name", "type", "location", "principal", "coverage", "risk_level", "subscription",
             "direct_risk_level", "inherited_risk_level", "exposure_risk_level", "risk_coverage"
         )}
+        fields["unhiro_tags"] = ("n.unhiro_tags", "tags")
         order = grid.apply(fields, predicates, args, "ORDER BY n.arm_id")
         query = f"MATCH (n:{label} {{source_platform_id:$p}}) WHERE " + " AND ".join(
             predicates

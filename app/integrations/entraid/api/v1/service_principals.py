@@ -39,6 +39,7 @@ COMPUTED_FIELDS = {
 COMPUTED_COLUMNS = ", ".join(f"{expression} AS {name}" for name, (expression, _) in COMPUTED_FIELDS.items())
 
 GRID_FIELDS = {
+    "unhiro_tags": ("sp.unhiro_tags", "tags"),
     **COMPUTED_FIELDS,
     "direct_risk_level": ("sp.direct_risk_level", "text"),
     "inherited_risk_level": ("sp.inherited_risk_level", "text"),
@@ -121,6 +122,7 @@ def list_service_principals(
            sp.exposure_risk_level as exposure_risk_level,
            sp.risk_coverage as risk_coverage,
            sp.risk_level as risk_level,
+           sp.unhiro_tags as unhiro_tags,
            sp.source_platform_id as source_platform_id,
            {COMPUTED_COLUMNS}
     {grid_order}
@@ -155,6 +157,7 @@ def list_service_principals(
             service_principal_type=r.get("service_principal_type"),
             app_role_assignment_required=r.get("app_role_assignment_required"),
             source_platform_id=r.get("source_platform_id"),
+            unhiro_tags=r.get("unhiro_tags") or [],
             direct_risk_level=r.get("direct_risk_level"),
             inherited_risk_level=r.get("inherited_risk_level"),
             exposure_risk_level=r.get("exposure_risk_level"),

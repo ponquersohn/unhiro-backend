@@ -12,6 +12,7 @@ MODEL_MODULES = (
     "risk_evaluation_run",
     "rule_definition",
     "savedquery",
+    "tag",
     "task",
     "task_execution",
     "task_execution_log",
