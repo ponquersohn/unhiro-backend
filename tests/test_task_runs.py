@@ -278,32 +278,119 @@ def test_pool_grows_at_once_and_shrinks_only_idle_processes():
     assert resize(worker, 0) == 1 and resize(worker, 99) == 1  # outside 1..32 is ignored
 
 
-def test_busy_slots_count_the_scheduler(monkeypatch):
+def test_busy_slots_are_tasks_only(monkeypatch):
     from celery.worker import state
 
-    from app.services.scheduler_service import SCHEDULER_NAME
     from app.workers.worker_monitor import slots
 
-    running = [NS(name=SCHEDULER_NAME), NS(name="app.integrations.azure.tasks.full_poll.AzurePollTask")]
-    monkeypatch.setattr(state, "active_requests", running)
-    assert slots(NS(pool=NS(num_processes=2))) == (2, 2, True)
-    monkeypatch.setattr(state, "active_requests", running[1:])
-    assert slots(NS(pool=NS(num_processes=3))) == (3, 1, False)
+    monkeypatch.setattr(state, "active_requests", [NS(name="app.integrations.azure.tasks.full_poll.AzurePollTask")])
+    assert slots(NS(pool=NS(num_processes=2))) == (2, 1)
+
+
+def test_the_scheduler_thread_survives_errors_and_gives_the_lease_back(monkeypatch):
+    import threading
+
+    from app.services import scheduler_service
+    from app.workers.worker_monitor import SchedulerThread
+
+    calls, ticked, released = [], threading.Event(), []
+
+    def tick(owner):
+        calls.append(owner)
+        if len(calls) == 1:
+            raise RuntimeError("database away")
+        ticked.set()
+        return True
+
+    monkeypatch.setattr(scheduler_service, "TICK_SECONDS", 0.01)
+    monkeypatch.setattr(scheduler_service, "tick", tick)
+    monkeypatch.setattr(scheduler_service, "release", released.append)
+    thread = SchedulerThread("w@1")
+    thread.start()
+    assert ticked.wait(5) and thread.active
+    thread.stop()
+    assert released == ["w@1"] and not thread.active and set(calls) == {"w@1"}
 
 
 @database
-def test_parallelism_is_kept_for_the_node_name(db):
+def test_one_worker_holds_the_scheduler_lease(db):
+    from app.models.db import Task
+    from app.services.scheduler_service import SCHEDULER_NAME, claim, release
+
+    task = db.query(Task).filter_by(task_definition_name=SCHEDULER_NAME).one()
+    task.desired_running, task.lease_owner, task.lease_expires_at = True, None, None
+    db.commit()
+    try:
+        assert claim("a@1") and claim("a@1")  # takes it, then keeps it
+        assert not claim("b@2")  # held by a live worker
+        release("a@1")
+        assert claim("b@2") and not claim("a@1")  # given up: the next worker takes it at once
+        db.expire_all()
+        task = db.query(Task).filter_by(task_definition_name=SCHEDULER_NAME).one()
+        task.lease_expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+        db.commit()
+        assert claim("a@1")  # an expired lease is taken over
+        task.desired_running = False
+        db.commit()
+        assert not claim("a@1")  # stopped
+    finally:
+        db.expire_all()
+        task = db.query(Task).filter_by(task_definition_name=SCHEDULER_NAME).one()
+        task.desired_running, task.lease_owner, task.lease_expires_at = False, None, None
+        db.commit()
+
+
+@database
+def test_parallelism_is_kept_for_the_group(db):
     from app.models.db.worker import Worker, WorkerSetting
     from app.services.worker_service import WorkerService
 
-    db.add(Worker(worker_id="w@1", name="w", hostname="h", queues=[], concurrency=2, busy=2, runs_scheduler=True,
-                  status="online", last_heartbeat=datetime.now(timezone.utc)))
+    db.add(Worker(worker_id="w@1", name="celery@pod-a", hostname="pod-a", worker_group="pullers", queues=[],
+                  concurrency=2, busy=2, status="online", last_heartbeat=datetime.now(timezone.utc)))
     db.commit()
     service = WorkerService(db)
-    service.set_concurrency("w", 4)
-    service.set_concurrency("w", 3)
-    assert db.get(WorkerSetting, "w").concurrency == 3
+    service.set_concurrency("celery@pod-a", 4)
+    assert service.set_concurrency("celery@pod-a", 3) == "pullers"
+    assert db.get(WorkerSetting, "pullers").concurrency == 3
     with pytest.raises(LookupError):
         service.set_concurrency("nobody", 2)
     [worker], _ = service.list_workers()
-    assert (worker["wanted_concurrency"], worker["busy"], worker["free"], worker["runs_scheduler"]) == (3, 2, 0, True)
+    assert (worker["wanted_concurrency"], worker["busy"], worker["free"], worker["worker_group"]) == (3, 2, 0, "pullers")
+    # The pod is replaced: a new name in the same group gets the same setting.
+    db.query(Worker).delete()
+    db.add(Worker(worker_id="w@2", name="celery@pod-b", hostname="pod-b", worker_group="pullers", queues=[],
+                  concurrency=2, status="online", last_heartbeat=datetime.now(timezone.utc)))
+    db.commit()
+    [worker], _ = service.list_workers()
+    assert worker["wanted_concurrency"] == 3
+
+
+@database
+def test_settings_of_groups_gone_for_a_month_are_forgotten(db):
+    from app.models.db.worker import Worker, WorkerSetting
+    from app.services.worker_service import WorkerService
+
+    old = datetime.now(timezone.utc) - timedelta(days=40)
+    db.query(WorkerSetting).delete()
+    db.add_all([WorkerSetting(name="pullers", concurrency=3, updated_at=old),
+                WorkerSetting(name="gone", concurrency=5, updated_at=old),
+                WorkerSetting(name="recent", concurrency=2)])
+    db.add(Worker(worker_id="w@1", name="celery@pod-a", hostname="pod-a", worker_group="pullers", queues=[],
+                  concurrency=2, status="online", last_heartbeat=datetime.now(timezone.utc)))
+    db.commit()
+    assert WorkerService(db).prune_settings() == 1
+    db.expire_all()
+    assert {s.name for s in db.query(WorkerSetting)} == {"pullers", "recent"}
+    db.query(WorkerSetting).delete()
+    db.commit()
+
+
+def test_worker_settings_are_checked():
+    from pydantic import ValidationError
+
+    from app.core.config import Settings
+
+    assert Settings(UNHIRO_WORKER_CONCURRENCY=4, UNHIRO_WORKER_GROUP="pullers").UNHIRO_WORKER_GROUP == "pullers"
+    for bad in ({"UNHIRO_WORKER_CONCURRENCY": 0}, {"UNHIRO_WORKER_CONCURRENCY": 33}, {"UNHIRO_WORKER_GROUP": "celery@pod"}):
+        with pytest.raises(ValidationError):
+            Settings(**bad)

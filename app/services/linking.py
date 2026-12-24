@@ -58,6 +58,21 @@ def pending() -> bool:
     return bool(_redis().exists(REQUESTED))
 
 
+def describe(counts) -> str:
+    """One report step as a log line; nested values are flattened, never trusted to be numbers."""
+    def parts(values, prefix=""):
+        for name, n in (values or {}).items():
+            if isinstance(n, dict):
+                yield from parts(n, f"{prefix}{name} ")
+            elif isinstance(n, (int, float)) and not isinstance(n, bool):
+                yield f"{n:,} {prefix}{name}"
+            else:
+                yield f"{prefix}{name}: {n}"
+    if not isinstance(counts, dict):
+        return str(counts)
+    return ", ".join(parts(counts)) or "no change"
+
+
 def scope_of(requests: Set[str]) -> Optional[str]:
     """The widest evaluation asked for. A run started by hand has no request and evaluates everything."""
     if not requests:
@@ -84,13 +99,14 @@ def link_all(db, conn, progress: Callable[[str, int, str], None]) -> Dict[str, A
         blast_radius.calculate(conn, db)
     progress("azure", 70, "Connecting Azure access to Entra accounts")
     azure = db.query(Platform).filter_by(platform_type="azure", enabled=True).all()
-    authorized = {}
+    totals = {"platforms": len(azure), "subscriptions": 0, "authorized": 0}
     for platform in azure:
         link_principals(conn, platform.id, platform.config["linked_platform_id"], platform.config["managed_identities"])
         # An Entra poll may have completed (or lost) the group memberships the
         # Azure access flags depend on: set them again from stored coverage.
-        authorized[platform.id] = authorization.refresh(db, conn, platform)
-    report["azure"] = {"platforms": len(azure), "authorization": authorized}
+        for key, n in authorization.refresh(db, conn, platform).items():
+            totals[key] += n
+    report["azure"] = totals
     progress("names", 90, "Updating identity names")
     refresh_identity_names(conn)
     return report

@@ -59,6 +59,10 @@ app.conf.update(
     ],
 )
 
+if settings.UNHIRO_WORKER_CONCURRENCY:
+    # A --concurrency on the command line still wins.
+    app.conf.worker_concurrency = settings.UNHIRO_WORKER_CONCURRENCY
+
 app.steps["worker"].add(WorkerHeartbeat)
 
 
@@ -110,7 +114,6 @@ def _reap_orphaned_executions(sender=None, **kwargs):
     hostname = getattr(sender, "hostname", None)
     if hostname:
         TaskExecutionService.reap_orphaned(hostname)
-    from app.services.scheduler_service import launch_if_needed, deliver_queued
-    launch_if_needed()
+    from app.services.scheduler_service import deliver_queued
     deliver_queued()
 from app.security import operations  # noqa: F401

@@ -119,8 +119,12 @@ class LinkTask(PlatformTask):
             # Whoever runs next still owes them an evaluation.
             linking.restore(requests)
             raise
-        for step, counts in report.items():
-            log_event(logger, f"{step}: " + (", ".join(f"{n:,} {name}" for name, n in counts.items()) or "no change"))
+        try:
+            for step, counts in report.items():
+                log_event(logger, f"{step}: {linking.describe(counts)}")
+        except Exception as e:
+            # The links are written: a report line must not cost the evaluation.
+            logger.warning(f"[{self.name}] could not log the link report: {e}")
         return {**report, "requests": sorted(requests)}
 
     def on_success(self, retval, task_id, args, kwargs):

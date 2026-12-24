@@ -16,12 +16,14 @@ class Worker(Base):
     name = Column(String(255), nullable=True, index=True)
     hostname = Column(String(255), nullable=False)
     pid = Column(Integer, nullable=True)
+    # UNHIRO_WORKER_GROUP: the key of its parallelism in worker_settings.
+    worker_group = Column(String(255), nullable=True)
 
     # Worker configuration
     queues = Column(JSON, nullable=False)  # List of queue names this worker consumes
     concurrency = Column(Integer, nullable=False)  # Processes in the pool: tasks it can run at once
     busy = Column(Integer, nullable=False, default=0, server_default="0")  # Of those, running a task now
-    # The scheduler loops for as long as it runs, so it keeps one of them.
+    # Holds the scheduler lease; the scheduler is a thread beside the pool, not a slot.
     runs_scheduler = Column(Boolean, nullable=False, default=False, server_default="false")
 
     # Status
@@ -48,7 +50,7 @@ class Worker(Base):
 
 
 class WorkerSetting(Base):
-    """Settings kept for a worker's node name, which survives restarts."""
+    """Settings of a worker group (UNHIRO_WORKER_GROUP), so they survive pod replacement."""
 
     __tablename__ = TABLE_WORKER_SETTINGS
 

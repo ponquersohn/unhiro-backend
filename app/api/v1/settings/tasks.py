@@ -15,7 +15,7 @@ from app.integrations.registry import PlatformRegistry
 from app.models.db.task_execution import TaskExecution
 from app.services.task_execution_service import TaskExecutionService
 from app.services.task_service import TaskService
-from app.services.scheduler_service import SCHEDULER_NAME, queue_run, deliver_queued, launch_if_needed
+from app.services.scheduler_service import SCHEDULER_NAME, queue_run, deliver_queued
 from app.models.db.platform import Platform
 from app.models.db.task import Task
 from app.models.db.task_execution_log import TaskExecutionLog
@@ -235,8 +235,7 @@ def start_task(
         if task.task_definition_name == SCHEDULER_NAME:
             record = db.get(Task, task_id)
             record.desired_running = True
-            db.commit()
-            launch_if_needed()
+            db.commit()  # a worker's scheduler thread takes the lease within seconds
             return TaskExecutionResponse(execution_id=0, task_id=task_id, celery_task_id="", state="STARTED", created_at=datetime.now(timezone.utc).isoformat(), message="Scheduler requested")
 
         if not db.get(Platform, task.platform_id).enabled:

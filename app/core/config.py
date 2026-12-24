@@ -1,5 +1,6 @@
 from typing import Optional
 
+from pydantic import Field
 from pydantic_settings import BaseSettings
 
 
@@ -62,6 +63,11 @@ class Settings(BaseSettings):
 
     # How long a worker that stopped responding stays listed as offline
     WORKER_OFFLINE_RETENTION_MINUTES: int = 60
+    # Tasks a worker runs at once when it starts (Celery's default: one per CPU). The Workers
+    # page can change it for the worker's group; that setting wins and survives replacement.
+    UNHIRO_WORKER_CONCURRENCY: Optional[int] = Field(None, ge=1, le=32)
+    # Workers started alike (a deployment) share one group, and so the parallelism set for it.
+    UNHIRO_WORKER_GROUP: str = Field("default", min_length=1, max_length=255, pattern=r"^[^@]+$")
 
     # Platform feature flags
     SHOW_SYSTEM_DATA: bool = True

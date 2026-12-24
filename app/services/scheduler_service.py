@@ -12,7 +12,10 @@ from app.models.db.task import Task
 from app.models.db.task_execution import TaskExecution
 
 SCHEDULER_NAME = "app.integrations.system.tasks.SchedulerTask"
+# The scheduler is a thread in every worker's main process (worker_monitor.SchedulerThread),
+# not a task: it never takes a slot. The lease picks the one worker that schedules.
 LEASE = timedelta(seconds=90)
+TICK_SECONDS = 10
 # Send a queued run again only when its message was probably lost.
 REDELIVER_AFTER = timedelta(minutes=10)
 
@@ -89,40 +92,46 @@ def schedule_due(now=None):
         db.close()
 
 
-def launch_if_needed():
-    """Called by every worker heartbeat; one worker claims the scheduler lease."""
-    from app.workers.worker_config import app
+def claim(owner: str) -> bool:
+    """Take or keep the scheduler lease for `owner`, a worker process.
+
+    False when the scheduler is stopped or another live worker holds the lease. Never waits
+    on a row lock: a busy row is simply tried again on the next tick."""
     db = SessionLocal()
-    owner = str(uuid4())
     try:
-        task = db.query(Task).filter(Task.task_definition_name == SCHEDULER_NAME).with_for_update().first()
+        task = (db.query(Task).filter(Task.task_definition_name == SCHEDULER_NAME)
+                .with_for_update(skip_locked=True).first())
         now = datetime.now(timezone.utc)
-        if not task or not task.desired_running or (task.lease_expires_at and task.lease_expires_at > now):
+        if not task or not task.desired_running:
             db.rollback()
-            return
+            return False
+        if task.lease_owner != owner and task.lease_expires_at and task.lease_expires_at > now:
+            db.rollback()
+            return False
         task.lease_owner = owner
         task.lease_expires_at = now + LEASE
-        db.commit()
-        try:
-            app.send_task(SCHEDULER_NAME, args=[task.platform_id], kwargs={"owner": owner})
-        except Exception:
-            db.refresh(task, with_for_update=True)
-            if task.lease_owner == owner:
-                task.lease_expires_at = None
-                db.commit()
-            raise
-    finally:
-        db.close()
-
-
-def renew(owner):
-    db = SessionLocal()
-    try:
-        task = db.query(Task).filter(Task.task_definition_name == SCHEDULER_NAME).with_for_update().first()
-        if not task or not task.desired_running or task.lease_owner != owner or not task.lease_expires_at or task.lease_expires_at <= datetime.now(timezone.utc):
-            return False
-        task.lease_expires_at = datetime.now(timezone.utc) + LEASE
         db.commit()
         return True
     finally:
         db.close()
+
+
+def release(owner: str) -> None:
+    """Give the lease up at shutdown, so another worker takes over at once."""
+    db = SessionLocal()
+    try:
+        task = db.query(Task).filter(Task.task_definition_name == SCHEDULER_NAME).with_for_update().first()
+        if task and task.lease_owner == owner:
+            task.lease_expires_at = None
+            db.commit()
+    finally:
+        db.close()
+
+
+def tick(owner: str) -> bool:
+    """One round of the scheduler thread. True while this worker is the scheduler."""
+    if not claim(owner):
+        return False
+    schedule_due()
+    deliver_queued()
+    return True
