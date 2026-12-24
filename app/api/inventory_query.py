@@ -6,6 +6,15 @@ from typing import Optional
 from fastapi import HTTPException, Query
 
 
+# Tag filters over a set of picked tags; the values are a parameter, never part of the query.
+TAG_SET_OPERATIONS = {
+    "anyOf": "any(t IN {tags} WHERE t IN ${key})",
+    "allOf": "all(v IN ${key} WHERE v IN {tags})",
+    "noneOf": "none(t IN {tags} WHERE t IN ${key})",
+}
+MAX_TAG_VALUES = 100
+
+
 class InventoryGridParams:
     def __init__(
         self,
@@ -22,15 +31,32 @@ class InventoryGridParams:
         except (ValueError, TypeError):
             raise HTTPException(422, "Invalid inventory filter model")
 
+    @staticmethod
+    def tag_set(expression, model, key, params) -> str:
+        """{filterType: tags, type: anyOf | allOf | noneOf | blank | notBlank, values: [tag, ...]}."""
+        operation = model.get("type")
+        tags = f"coalesce({expression}, [])"
+        if operation in ("blank", "notBlank"):
+            return f"size({tags}) {'=' if operation == 'blank' else '>'} 0"
+        values = model.get("values")
+        if (operation not in TAG_SET_OPERATIONS or not isinstance(values, list) or not values
+                or len(values) > MAX_TAG_VALUES or not all(isinstance(v, str) and 0 < len(v) <= 200 for v in values)):
+            raise ValueError()
+        params[key] = sorted({v.strip().lower() for v in values})
+        return TAG_SET_OPERATIONS[operation].format(tags=tags, key=key)
+
     def apply(self, fields, clauses, params, default_order):
         # All expressions come from endpoint-owned allowlists, never user input.
         try:
             for i, (field, model) in enumerate(self.model.items()):
                 expression, kind = fields[field]
+                key = f"grid_{i}"
+                if kind == "tags" and isinstance(model, dict) and model.get("filterType") == "tags":
+                    clauses.append(self.tag_set(expression, model, key, params))
+                    continue
                 if not isinstance(model, dict) or model.get("filterType") != ("number" if kind == "number" else "text"):
                     raise ValueError()
                 operation = model.get("type")
-                key = f"grid_{i}"
                 if kind == "tags":
                     # A list of tags: any one of them matches.
                     if operation in ("blank", "notBlank"):

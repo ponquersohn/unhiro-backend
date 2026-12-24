@@ -182,6 +182,26 @@ def test_tag_column_filters():
         grid({"unhiro_tags": {"filterType": "text", "type": "contains", "filter": 1}})
 
 
+def test_tag_set_filters():
+    def one(kind, values=("Audience:Multi-Tenant", "env:prod")):
+        return grid({"unhiro_tags": {"filterType": "tags", "type": kind, "values": list(values)}})
+
+    assert one("anyOf") == (["any(t IN coalesce(n.unhiro_tags, []) WHERE t IN $grid_0)"],
+                            {"grid_0": ["audience:multi-tenant", "env:prod"]})
+    assert one("allOf")[0] == ["all(v IN $grid_0 WHERE v IN coalesce(n.unhiro_tags, []))"]
+    assert one("noneOf")[0] == ["none(t IN coalesce(n.unhiro_tags, []) WHERE t IN $grid_0)"]
+    assert one("notBlank", ())[0] == ["size(coalesce(n.unhiro_tags, [])) > 0"]
+    for bad in (one.__defaults__[0][:0], ["x"] * 101, [1], [""]):
+        with pytest.raises(HTTPException):
+            one("anyOf", bad)
+    with pytest.raises(HTTPException):
+        one("someOf")
+    with pytest.raises(HTTPException):  # only a tags column takes a set of tags
+        clauses, params = [], {}
+        InventoryGridParams(json.dumps({"name": {"filterType": "tags", "type": "anyOf", "values": ["a"]}}), None, "asc").apply(
+            {"name": ("n.name", "text")}, clauses, params, "ORDER BY n.id")
+
+
 def test_builtin_rules_are_valid():
     from app.db.seed_tag_rules import BUILTIN_TAG_RULES
 
