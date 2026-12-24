@@ -3,8 +3,10 @@
 import logging
 import os
 import socket
+import threading
 from datetime import datetime, timezone
 
+from app.core.config import settings
 from app.db.postgres import SessionLocal
 from app.models.db.task_execution import TaskExecution
 from app.models.db.worker import Worker, WorkerSetting
@@ -23,13 +25,48 @@ def consumed_queues(worker) -> list:
 
 
 def slots(worker):
-    """Processes in the pool, how many run a task, and whether one of them is the scheduler."""
+    """Processes in the pool and how many run a task."""
     from celery.worker import state
 
-    from app.services.scheduler_service import SCHEDULER_NAME
+    return worker.pool.num_processes, len(state.active_requests)
 
-    running = list(state.active_requests)
-    return worker.pool.num_processes, len(running), any(r.name == SCHEDULER_NAME for r in running)
+
+class SchedulerThread:
+    """Starts scheduled runs from the worker's main process, outside the pool.
+
+    Every worker runs one; the lease (scheduler_service.claim) lets one of them schedule.
+    A thread cannot run twice in a process and does not hold a slot."""
+
+    def __init__(self, owner: str):
+        self.owner = owner
+        self.active = False  # holds the lease
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._loop, name="unhiro-scheduler", daemon=True)
+
+    def start(self):
+        self._thread.start()
+
+    def _loop(self):
+        from app.services.scheduler_service import TICK_SECONDS, tick
+
+        while not self._stop.is_set():
+            try:
+                self.active = tick(self.owner)
+            except Exception as e:
+                self.active = False
+                logger.error("Scheduler tick failed: %s", e)
+            self._stop.wait(TICK_SECONDS)
+
+    def stop(self):
+        from app.services.scheduler_service import release
+
+        self._stop.set()
+        self._thread.join(timeout=15)
+        try:
+            release(self.owner)
+        except Exception as e:
+            logger.error("Could not release the scheduler lease: %s", e)
+        self.active = False
 
 
 def resize(worker, want: int) -> int:
@@ -64,6 +101,7 @@ class WorkerHeartbeat(bootsteps.StartStopStep):
         self.worker_id = f"{socket.gethostname()}@{os.getpid()}"
         self.tref = self.sref = None
         self.reported = None
+        self.scheduler = SchedulerThread(self.worker_id)
 
     def register(self, worker):
         now = datetime.now(timezone.utc)
@@ -79,6 +117,7 @@ class WorkerHeartbeat(bootsteps.StartStopStep):
                 name=worker.hostname,
                 hostname=socket.gethostname(),
                 pid=os.getpid(),
+                worker_group=settings.UNHIRO_WORKER_GROUP,
                 queues=consumed_queues(worker),
                 concurrency=worker.concurrency,
                 status="online",
@@ -99,15 +138,17 @@ class WorkerHeartbeat(bootsteps.StartStopStep):
         self.register(worker)
         self.tref = worker.timer.call_repeatedly(30.0, self.send_heartbeat, (worker,))
         self.sref = worker.timer.call_repeatedly(SLOT_SECONDS, self.update_slots, (worker,))
+        self.scheduler.start()
 
     def update_slots(self, worker):
         """Apply the parallelism set on the Workers page, and report what is busy."""
         db = SessionLocal()
         try:
-            setting = db.get(WorkerSetting, worker.hostname)
+            setting = db.get(WorkerSetting, settings.UNHIRO_WORKER_GROUP)
             if setting:
                 resize(worker, setting.concurrency)
-            size, busy, scheduler = slots(worker)
+            size, busy = slots(worker)
+            scheduler = self.scheduler.active
             if self.reported != (size, busy, scheduler):
                 record = db.get(Worker, self.worker_id)
                 if record:
@@ -138,18 +179,18 @@ class WorkerHeartbeat(bootsteps.StartStopStep):
             db.rollback()
         finally:
             db.close()
-        from app.services.scheduler_service import launch_if_needed, deliver_queued
+        from app.services.scheduler_service import deliver_queued
         try:
-            launch_if_needed()
-            deliver_queued()
+            deliver_queued()  # runs started by hand while the scheduler is stopped
         except Exception as exc:
-            logger.error("Scheduler recovery failed: %s", exc)
+            logger.error("Delivering queued runs failed: %s", exc)
 
     def stop(self, worker):
         """Leave the list, unless a run was cut off and still has to be explained."""
         for tref in (self.tref, self.sref):
             if tref:
                 tref.cancel()
+        self.scheduler.stop()
 
         db = SessionLocal()
         try:

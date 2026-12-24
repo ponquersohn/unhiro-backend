@@ -25,6 +25,7 @@ logger = logging.getLogger(__name__)
 
 # Heartbeats arrive every 30 seconds.
 OFFLINE_AFTER = timedelta(minutes=2)
+SETTING_RETENTION = timedelta(days=30)
 
 
 class WorkerService:
@@ -53,22 +54,44 @@ class WorkerService:
         )
         return self._describe(workers), total
 
-    def set_concurrency(self, name: str, concurrency: int) -> None:
-        """Kept for the node name; the worker applies it within seconds and after every restart."""
-        if not self.db.query(Worker).filter(Worker.name == name).first():
+    def set_concurrency(self, name: str, concurrency: int) -> str:
+        """Kept for the worker's group: every worker of it applies it within seconds, replacements too.
+
+        Returns the group."""
+        worker = self.db.query(Worker).filter(Worker.name == name).first()
+        if not worker:
             raise LookupError(name)
-        setting = self.db.get(WorkerSetting, name)
+        group = worker.worker_group or "default"
+        setting = self.db.get(WorkerSetting, group)
         if setting:
             setting.concurrency = concurrency
         else:
-            self.db.add(WorkerSetting(name=name, concurrency=concurrency))
+            self.db.add(WorkerSetting(name=group, concurrency=concurrency))
         self.db.commit()
+        return group
+
+    def prune_settings(self, now: Optional[datetime] = None) -> int:
+        """Forget the parallelism of groups no worker has used for SETTING_RETENTION."""
+        now = now or datetime.now(timezone.utc)
+        used = {g for (g,) in self.db.query(Worker.worker_group).distinct() if g}
+        if used:
+            # Still in use: keep it fresh, at most once a day.
+            self.db.query(WorkerSetting).filter(
+                WorkerSetting.name.in_(used), WorkerSetting.updated_at < now - timedelta(days=1)
+            ).update({"updated_at": now}, synchronize_session=False)
+        stale = self.db.query(WorkerSetting).filter(WorkerSetting.updated_at < now - SETTING_RETENTION)
+        if used:
+            stale = stale.filter(WorkerSetting.name.notin_(used))
+        removed = stale.delete(synchronize_session=False)
+        self.db.commit()
+        return removed
 
     def prune(self, now: Optional[datetime] = None) -> int:
         """Mark silent workers offline and remove those gone past the retention time."""
         from app.services.task_execution_service import TaskExecutionService
 
         now = now or datetime.now(timezone.utc)
+        self.prune_settings(now)
         self.db.query(Worker).filter(
             Worker.status != "offline", Worker.last_heartbeat < now - OFFLINE_AFTER
         ).update({"status": "offline"}, synchronize_session=False)
@@ -103,7 +126,8 @@ class WorkerService:
             .group_by(TaskExecution.worker_id, TaskExecution.state)
         ):
             counts.setdefault(name, {})[state] = count
-        wanted = {s.name: s.concurrency for s in self.db.query(WorkerSetting).filter(WorkerSetting.name.in_(names))}
+        groups = {w.worker_group or "default" for w in workers}
+        wanted = {s.name: s.concurrency for s in self.db.query(WorkerSetting).filter(WorkerSetting.name.in_(groups))}
         running: Dict[str, List[Dict[str, Any]]] = {}
         for run, task, platform in (
             self.db.query(TaskExecution, Task, Platform)
@@ -130,7 +154,7 @@ class WorkerService:
                 "total_tasks_failed": counts.get(w.name, {}).get("FAILURE", 0)
                 + counts.get(w.name, {}).get("TIMEOUT", 0),
                 "running": running.get(w.name, []),
-                "wanted_concurrency": wanted.get(w.name),
+                "wanted_concurrency": wanted.get(w.worker_group or "default"),
                 "free": max(w.concurrency - (w.busy or 0), 0),
             }
             for w in workers

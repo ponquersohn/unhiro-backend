@@ -119,6 +119,19 @@ def test_a_failed_run_keeps_its_requests(monkeypatch, redis):
     assert redis.values == {"full"}
 
 
+def test_a_nested_report_is_logged_and_the_run_succeeds(monkeypatch, redis):
+    redis.sadd("", "azure")
+    report = {"people": {"linked": 1200}, "azure": {"platforms": 1, "authorization": {7: {"subscriptions": 3}}}, "names": "x"}
+    monkeypatch.setattr(linking, "link_all", Mock(return_value=report))
+    monkeypatch.setattr("app.db.neo4j.get_neo4j", Mock())
+    result = system.LinkTask.run(Mock(request=Mock(id="job"), name="link"), 4)
+    assert result["requests"] == ["azure"]  # on_success queues the evaluation from these
+    assert linking.describe(report["azure"]) == "1 platforms, 3 authorization 7 subscriptions"
+    assert linking.describe(report["people"]) == "1,200 linked"
+    assert linking.describe({}) == "no change"
+    assert linking.describe("x") == "x"
+
+
 def test_azure_asks_for_links_even_without_automatic_risk(monkeypatch):
     from app.integrations.azure.tasks.full_poll import FullAzurePollTask
     from app.workers.base_task import BaseTask

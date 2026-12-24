@@ -74,6 +74,7 @@ class WorkerResponse(BaseModel):
     hostname: str
     pid: Optional[int] = None
     queues: List[str]
+    worker_group: Optional[str] = Field(None, description="UNHIRO_WORKER_GROUP; the parallelism set on the Workers page applies to the whole group")
     concurrency: int
     status: str = Field(..., description="online, offline, draining")
     last_heartbeat: datetime
@@ -82,19 +83,19 @@ class WorkerResponse(BaseModel):
     registered_at: datetime
     last_seen_at: datetime
     running: List[Dict[str, Any]] = Field([], description="Runs in progress on this worker")
-    busy: int = Field(0, description="Slots running a task now, the scheduler included")
+    busy: int = Field(0, description="Slots running a task now")
     free: int = Field(0, description="Slots ready for another task")
-    runs_scheduler: bool = Field(False, description="One busy slot is the scheduler, which keeps it while it runs")
-    wanted_concurrency: Optional[int] = Field(None, description="Parallelism set on the Workers page, if any")
+    runs_scheduler: bool = Field(False, description="This worker runs the scheduler now (a thread beside the pool; it takes no slot)")
+    wanted_concurrency: Optional[int] = Field(None, description="Parallelism set on the Workers page for this worker's group, if any")
 
     class Config:
         from_attributes = True
 
 
 class WorkerConcurrencyRequest(BaseModel):
-    """Tasks a worker runs at once. Kept for its node name, so it also applies after a restart."""
+    """Tasks a worker runs at once. Kept for the worker's group, so its replacements and peers get it too."""
 
-    name: str = Field(..., min_length=1, max_length=255, description="Worker node name")
+    name: str = Field(..., min_length=1, max_length=255, description="Node name of a worker in the group")
     concurrency: int = Field(..., ge=1, le=32)
 
 
