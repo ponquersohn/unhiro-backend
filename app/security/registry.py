@@ -98,6 +98,7 @@ CORE = [
         "Risk administration",
         False,
     ),
+    ("ai.chat", "Use AskAI", "AI", False),
     ("platforms.view", "View Platform Configuration", "Platform administration", False),
     ("platforms.manage", "Manage Platforms", "Platform administration", False),
     ("credentials.view", "View Credential Metadata", "Platform administration", False),

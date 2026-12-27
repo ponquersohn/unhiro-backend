@@ -50,6 +50,9 @@ class Settings(BaseSettings):
     # Redis
     REDIS_URL: str = "redis://redis:6379/0"
 
+    # Operator-controlled Anthropic-compatible endpoint, including its API prefix.
+    UNHIRO_ANTHROPIC_GATEWAY_URL: Optional[str] = None
+
     # Encryption
     ENCRYPTION_KEY: Optional[str] = None  # For encrypting platform credentials
 

@@ -12,6 +12,8 @@ from sqlalchemy.orm import Session
 
 logger = logging.getLogger(__name__)
 
+UNREQUESTED_GRANTS = "Grants Missing from App Registration"
+
 EXAMPLE_QUERIES = [
     # Apps category
     {
@@ -67,6 +69,37 @@ EXAMPLE_QUERIES = [
         "name": "Granted vs Requested Permissions",
         "description": "Service principals and the high-risk permissions actually granted to them",
         "query": "MATCH (sp:EntraIDServicePrincipal)-[g:GRANTED_APP_ROLE|GRANTED_SCOPE]->(p:EntraIDAppRole|EntraIDOAuthScope)\nWHERE g.effective_risk_level IN ['critical', 'high']\nRETURN sp.display_name, p.permission_name, p.permission_type, g.effective_risk_level, g.risk_reasons\nORDER BY g.effective_risk_level DESC\nLIMIT 50",
+        "category": "Permissions",
+    },
+    {
+        "name": UNREQUESTED_GRANTS,
+        "description": (
+            "Find collected application and delegated permissions granted to a service principal "
+            "but absent from its linked app registration's current requested permissions."
+        ),
+        "query": """
+MATCH path = (registration:EntraIDAppRegistration)<-[:REALIZES]-(principal:EntraIDServicePrincipal)
+    -[grant:GRANTED_APP_ROLE|GRANTED_SCOPE]->(permission:EntraIDAppRole|EntraIDOAuthScope)
+WHERE NOT EXISTS { MATCH (registration)-[:REQUESTS_PERMISSION]->(permission) }
+  AND (
+    type(grant) = 'GRANTED_APP_ROLE'
+    OR EXISTS {
+      MATCH (snapshot:EntraIDConsentSnapshot {source_platform_id: principal.source_platform_id})
+      WHERE snapshot.snapshot_id = grant.consent_snapshot_id
+    }
+  )
+RETURN principal.display_name AS service_principal,
+       registration.display_name AS app_registration,
+       principal.source_platform_id AS source_platform_id,
+       permission.api_name AS api, permission.permission_name AS permission,
+       CASE type(grant) WHEN 'GRANTED_SCOPE' THEN 'Delegated' ELSE 'Application' END AS grant_type,
+       coalesce(grant.effective_risk_level, 'unclassified') AS grant_risk,
+       path AS relationship_path
+ORDER BY CASE grant_risk WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2
+                         WHEN 'low' THEN 3 ELSE 4 END,
+         service_principal, source_platform_id, api, permission, elementId(grant)
+LIMIT 250
+""".strip(),
         "category": "Permissions",
     },
     # Relationships category

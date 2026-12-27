@@ -16,7 +16,9 @@ from app.integrations.active_directory.definition import ActiveDirectoryDefiniti
 from app.integrations.azure.definition import AzureDefinition
 from app.integrations.cyera.definition import CyeraDefinition
 
-all_platforms = [SystemDefinition, EntraIdDefinition, AzureDefinition, CyeraDefinition, ActiveDirectoryDefinition]
+from app.integrations.anthropic.definition import AnthropicDefinition
+
+all_platforms = [SystemDefinition, EntraIdDefinition, AzureDefinition, CyeraDefinition, ActiveDirectoryDefinition, AnthropicDefinition]
 
 
 class PlatformRegistry:

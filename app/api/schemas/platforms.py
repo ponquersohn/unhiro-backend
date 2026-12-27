@@ -17,11 +17,13 @@ from pydantic import BaseModel, Field, model_validator
 # =============================================================================
 
 from app.integrations.active_directory.definition import ActiveDirectoryConfig, ActiveDirectoryPlatform
+from app.integrations.anthropic.definition import AnthropicConfig, AnthropicPlatform
 from app.integrations.azure.definition import AzureConfig, AzurePlatform
 from app.integrations.cyera.definition import CyeraConfig, CyeraPlatform
 
 AnyPlatform = Union[
     ActiveDirectoryPlatform,
+    AnthropicPlatform,
     AzurePlatform,
     CyeraPlatform,
     EntraIDPlatform,
@@ -169,9 +171,14 @@ class ActiveDirectoryRequest(BasePlatformRequest):
     config: ActiveDirectoryConfig
 
 
+class AnthropicRequest(BasePlatformRequest):
+    platform_type: Literal["anthropic"] = "anthropic"
+    config: AnthropicConfig
+
+
 # The discriminator keeps validation errors to the platform type that was sent.
 AnyPlatformRequest = Annotated[
-    Union[EntraIDPlatformRequest, SystemPlatformRequest, AzureRequest, CyeraRequest, ActiveDirectoryRequest],
+    Union[EntraIDPlatformRequest, SystemPlatformRequest, AzureRequest, CyeraRequest, ActiveDirectoryRequest, AnthropicRequest],
     Field(discriminator="platform_type"),
 ]
 
@@ -190,6 +197,7 @@ def config_schema(platform_type: str) -> dict:
 AllPlatformRequests = {
     "active_directory": ActiveDirectoryRequest,
     "azure": AzureRequest,
+    "anthropic": AnthropicRequest,
     "cyera": CyeraRequest,
     "entraid": EntraIDPlatformRequest,
     "system": SystemPlatformRequest,
