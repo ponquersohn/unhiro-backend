@@ -17,11 +17,13 @@ from pydantic import BaseModel, Field, model_validator
 # =============================================================================
 
 from app.integrations.active_directory.definition import ActiveDirectoryConfig, ActiveDirectoryPlatform
+from app.integrations.aws.definition import AWSConfig, AWSPlatform
 from app.integrations.azure.definition import AzureConfig, AzurePlatform
 from app.integrations.cyera.definition import CyeraConfig, CyeraPlatform
 
 AnyPlatform = Union[
     ActiveDirectoryPlatform,
+    AWSPlatform,
     AzurePlatform,
     CyeraPlatform,
     EntraIDPlatform,
@@ -169,9 +171,14 @@ class ActiveDirectoryRequest(BasePlatformRequest):
     config: ActiveDirectoryConfig
 
 
+class AWSRequest(BasePlatformRequest):
+    platform_type: Literal["aws"] = "aws"
+    config: AWSConfig = Field(default_factory=AWSConfig)
+
+
 # The discriminator keeps validation errors to the platform type that was sent.
 AnyPlatformRequest = Annotated[
-    Union[EntraIDPlatformRequest, SystemPlatformRequest, AzureRequest, CyeraRequest, ActiveDirectoryRequest],
+    Union[EntraIDPlatformRequest, SystemPlatformRequest, AzureRequest, AWSRequest, CyeraRequest, ActiveDirectoryRequest],
     Field(discriminator="platform_type"),
 ]
 
@@ -189,6 +196,7 @@ def config_schema(platform_type: str) -> dict:
 # Mapping from platform_type to request class for dynamic instantiation
 AllPlatformRequests = {
     "active_directory": ActiveDirectoryRequest,
+    "aws": AWSRequest,
     "azure": AzureRequest,
     "cyera": CyeraRequest,
     "entraid": EntraIDPlatformRequest,

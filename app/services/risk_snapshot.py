@@ -28,7 +28,7 @@ DETAILS = ("direct_risk_level", "inherited_risk_level", "exposure_risk_level", "
 OBJECTS = f"""MATCH (n:RiskObject) WHERE n.risk_level IS NOT NULL
 RETURN n.source_platform_id AS platform_id,
        coalesce(head([l IN labels(n) WHERE NOT l IN
-           ['RiskObject','Identity','Credential','ADObject','AzureObject','AzureRiskTarget']]), head(labels(n))) AS object_type,
+           ['RiskObject','Identity','Credential','ADObject','AzureObject','AzureRiskTarget','AWSObject','AWSResource','Scope','CloudAccount']]), head(labels(n))) AS object_type,
        coalesce(n.object_id, n.id, n.application_object_id, n.uid, n.arm_id, elementId(n)) AS object_id,
        coalesce(n.inventory_name, n.display_name, n.name) AS name, n.risk_level AS risk_level, n.risk_score AS risk_score,
        n {{{", ".join("." + name for name in DETAILS)}}} AS details,

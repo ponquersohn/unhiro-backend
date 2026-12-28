@@ -579,6 +579,10 @@ from app.integrations.active_directory.rules import RULES as ACTIVE_DIRECTORY_RU
 
 BUILTIN_RULES.extend(ACTIVE_DIRECTORY_RULES)
 
+from app.integrations.aws.rules import RULES as AWS_RULES
+
+BUILTIN_RULES.extend(AWS_RULES)
+
 
 SEEDS = {rule["name"]: rule for rule in BUILTIN_RULES}
 

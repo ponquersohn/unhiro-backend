@@ -82,6 +82,7 @@ def scope_of(requests: Set[str]) -> Optional[str]:
 
 def link_all(db, conn, progress: Callable[[str, int, str], None]) -> Dict[str, Any]:
     from app.integrations.active_directory import links as directory
+    from app.integrations.aws import links as aws
     from app.integrations.azure.neo4j_batch_service import link_principals
     from app.integrations.azure.services import authorization
     from app.models.db import Platform
@@ -97,6 +98,8 @@ def link_all(db, conn, progress: Callable[[str, int, str], None]) -> Dict[str, A
     if report["people"].get("moved"):
         # A person has the highest level of their accounts.
         blast_radius.calculate(conn, db)
+    progress("workloads", 65, "Connecting AWS users and roles")
+    report["aws"] = aws.link(conn)
     progress("azure", 70, "Connecting Azure access to Entra accounts")
     azure = db.query(Platform).filter_by(platform_type="azure", enabled=True).all()
     totals = {"platforms": len(azure), "subscriptions": 0, "authorized": 0}

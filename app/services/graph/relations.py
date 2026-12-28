@@ -59,6 +59,11 @@ SENTENCES = {
     "CAN_READ_PASSWORD": "can read password of",
     "HAS_SID_HISTORY": "also acts as",
     "PUBLISHED_BY": "issued by",
+    "HAS_POLICY": "has policy",
+    "HAS_PERMISSIONS_BOUNDARY": "limited by",
+    "TRUSTS_PRINCIPAL": "can be used by",
+    "ALLOWS_PRINCIPAL": "lets in",
+    "ENCRYPTED_BY": "encrypted by",
     CONTROLS: "controls",
 }
 
@@ -77,6 +82,10 @@ EXTRA_LABELS = {
 SIDE_OVERRIDES = {
     ("HAS_CREDENTIAL", True): EXPOSURE,   # credentials are ways in
     ("HAS_CREDENTIAL", False): ACCESS,
+    ("TRUSTS_PRINCIPAL", True): EXPOSURE,   # who may become the role
+    ("TRUSTS_PRINCIPAL", False): ACCESS,
+    ("ALLOWS_PRINCIPAL", True): EXPOSURE,   # whom the resource's own policy lets in
+    ("ALLOWS_PRINCIPAL", False): ACCESS,
     ("DEFINED_BY", False): ACCESS,        # an API's exposed permissions
 }
 

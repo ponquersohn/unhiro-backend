@@ -20,13 +20,14 @@ PANEL_PROPS = (
     "permission_type", "permission_name", "api_name", "expires_at", "role_name", "consent_type",
     "kind", "type", "location", "subscription_id", "risk_finding_count", "is_assignable_to_role",
     "object_type", "sam_account_name", "employee_id", "distinguished_name", "sid",
+    "arn", "account_id", "region", "is_admin",
 )
 
 # Edge properties surfaced to the inspector panel.
 EDGE_PROPS = (
     "effective_risk_level", "risk_reasons", "consent_granted", "consent_type",
     "confidence", "capabilities", "reason", "collected",
-    "rights", "applies_to", "enforced", "services",
+    "rights", "applies_to", "enforced", "services", "via", "condition_keys",
 )
 
 

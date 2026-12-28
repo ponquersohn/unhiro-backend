@@ -56,3 +56,21 @@ access through groups is complete only when that platform syncs group membership
 
 Signing in to Unhiro with Entra ID requests the delegated `User.Read` permission
 only, and can use a different app registration from the polls.
+
+## Amazon Web Services poll
+
+The platform dialog shows ready commands and a CloudFormation template under **Connect**. They are generated from what
+the collector calls (`app/integrations/aws/setup.py`), so they are always complete. In each account they give
+Unhiro:
+
+| Policy | Used for |
+|---|---|
+| `SecurityAudit` (by AWS) | Describe and list calls, including those of types added later |
+| Allow: the exact calls Unhiro makes | IAM, credential report, secrets (description only), KMS keys, regions, policy simulator |
+| Deny: `secretsmanager:GetSecretValue`, `secretsmanager:BatchGetSecretValue`, `kms:Decrypt`, … | Contents can't be read, even if another policy allows it |
+
+`iam:GenerateCredentialReport` is the only call that is not a pure read: AWS prepares a report of passwords and keys.
+
+For an organization, the key belongs to the management account or a delegated administrator account and also needs the
+`organizations:` list and describe calls. Without them Unhiro can read single accounts, but not say what
+organization policies take away.

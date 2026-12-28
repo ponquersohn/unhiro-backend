@@ -128,6 +128,14 @@ POLICY = {
     "GET /azure/access/explain": "inventory.view azure.inventory.view",
     "GET /active-directory/overview": "inventory.view active_directory.inventory.view",
     "GET /active-directory/objects": "inventory.view active_directory.inventory.view",
+    "GET /aws/types": "inventory.view aws.inventory.view",
+    "GET /aws/overview": "inventory.view aws.inventory.view",
+    "GET /aws/scopes": "inventory.view aws.inventory.view",
+    "GET /aws/objects": "inventory.view aws.inventory.view",
+    "GET /aws/objects/{object_id}/access": "inventory.view aws.inventory.view",
+    "GET /aws/coverage": "inventory.view aws.inventory.view",
+    "POST /aws/setup": "platforms.manage",
+    "POST /aws/test-connection": "platforms.manage credentials.manage",
     "GET /": "system.diagnostics.view",
 }
 POLICY.update(

@@ -58,7 +58,7 @@ WITH p,display_name ORDER BY __ORDER_BY__, p.id SKIP $skip LIMIT $limit
 OPTIONAL MATCH (p)-[:HAS_IDENTITY]->(identity)
 WITH p,display_name,collect(DISTINCT {
     id: coalesce(identity.object_id,identity.id,identity.app_id),
-    label: head([l IN labels(identity) WHERE l <> 'Identity' AND l <> 'RiskObject' AND l <> 'AzureRiskTarget']),
+    label: head([l IN labels(identity) WHERE l <> 'Identity' AND l <> 'RiskObject' AND l <> 'AzureRiskTarget' AND l <> 'AWSObject']),
     display_name: identity.display_name,
     upn: coalesce(identity.user_principal_name,identity.app_id)
 }) AS identities_raw
@@ -120,7 +120,7 @@ def _build_order_by(sort_by: Optional[str], sort_dir: Optional[str]) -> str:
 
 DETAIL_QUERY_WORKLOAD = """
 MATCH (p:Persona {id: $entity_id, kind: 'workload'})
-OPTIONAL MATCH (p)-[:HAS_IDENTITY]->(sp:EntraIDServicePrincipal)
+OPTIONAL MATCH (p)-[:HAS_IDENTITY]->(sp:EntraIDServicePrincipal|AWSIAMUser|AWSIAMRole)
 OPTIONAL MATCH (p)-[:HAS_REGISTRATION]->(reg:EntraIDAppRegistration)
 OPTIONAL MATCH (p)-[:OWNED_BY]->(owner)
 OPTIONAL MATCH (reg)-[:HAS_CREDENTIAL]->(cs:EntraIDClientSecret)
@@ -146,10 +146,10 @@ RETURN
 
 DETAIL_QUERY_PERSON = """
 MATCH (p:Persona {id: $entity_id, kind: 'person'})
-OPTIONAL MATCH (p)-[:HAS_IDENTITY]->(u:EntraIDUser|ADUser)
+OPTIONAL MATCH (p)-[:HAS_IDENTITY]->(u:EntraIDUser|ADUser|AWSIAMUser)
 RETURN [] AS owners, [] AS secrets, [] AS certificates, [] AS permissions,
        collect(DISTINCT u { object_id: u.object_id, display_name: u.display_name,
-                            service_principal_type: coalesce(u.user_type, CASE WHEN u:ADUser THEN 'Active Directory' END), account_enabled: u.account_enabled,
+                            service_principal_type: coalesce(u.user_type, CASE WHEN u:ADUser THEN 'Active Directory' WHEN u:AWSIAMUser THEN 'AWS' END), account_enabled: u.account_enabled,
                             source_tenant_id: u.source_tenant_id,
                             source_platform_id: u.source_platform_id,
                             app_owner_organization_id: u.user_principal_name }) AS sp_list,

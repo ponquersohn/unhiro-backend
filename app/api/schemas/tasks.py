@@ -226,6 +226,12 @@ class ActiveDirectoryPollTaskConfig(TaskBase):
     )
 
 
+class AWSPollTaskConfig(TaskBase):
+    task_definition_name: Literal["app.integrations.aws.tasks.full_poll.AWSPollTask"] = (
+        "app.integrations.aws.tasks.full_poll.AWSPollTask"
+    )
+
+
 class LinkTaskConfig(TaskBase):
     task_definition_name: Literal["app.integrations.system.tasks.LinkTask"] = "app.integrations.system.tasks.LinkTask"
 
@@ -238,6 +244,7 @@ AnyTask = Union[
     FullEntraPollTaskConfig,
     FullAzurePollTaskConfig,
     CyeraImportTaskConfig,
+    AWSPollTaskConfig,
     ActiveDirectoryPollTaskConfig,
     LinkTaskConfig,
     SystemTestTaskConfig,

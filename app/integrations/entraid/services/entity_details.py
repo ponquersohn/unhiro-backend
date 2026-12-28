@@ -3,6 +3,8 @@
 import json
 from fastapi import HTTPException
 
+from app.integrations.aws.resources import TYPES as AWS_RESOURCES
+
 SPECS = {
     "azure": ("AzureObject", "uid", "Azure resource"),
     "apps": ("EntraIDAppRegistration", "app_id", "App registration"),
@@ -16,7 +18,15 @@ SPECS = {
     "tenants": ("EntraIDTenant", "tenant_id", "Tenant"),
     "personas": ("Persona", "id", "Identity"),
     "directory": ("ADObject", "object_id", "Active Directory object"),
+    "aws": ("AWSObject", "object_id", "AWS object"),
     "objects": ("", "", "Object"),
+}
+AWS_TYPES = {
+    "organization": "AWS organization", "ou": "AWS organizational unit", "account": "AWS account", "user": "IAM user",
+    "role": "IAM role", "group": "IAM group", "policy": "AWS policy", "access_key": "AWS access key",
+    "identity_provider": "AWS identity provider", "external": "AWS external principal",
+    **{key: f"AWS {t.singular[0].lower()}{t.singular[1:]}" if not t.singular.isupper() else t.singular
+       for key, t in AWS_RESOURCES.items()},
 }
 DIRECTORY_TYPES = {
     "user": "AD user", "computer": "AD computer", "group": "AD group", "service_account": "AD managed service account",
@@ -51,6 +61,11 @@ RELATION_LABELS = {
     "CAN_READ_PASSWORD": ("Can read password of", "Can read this password"),
     "HAS_SID_HISTORY": ("Former identities", "Carried as a former identity by"),
     "PUBLISHED_BY": ("Issued by", "Published templates"),
+    "HAS_POLICY": ("Policies", "Attached to"),
+    "HAS_PERMISSIONS_BOUNDARY": ("Permissions boundary", "Limits"),
+    "TRUSTS_PRINCIPAL": ("Can be used by", "Named by roles"),
+    "ALLOWS_PRINCIPAL": ("Named in its own policy", "Named by resources"),
+    "ENCRYPTED_BY": ("Encryption key", "Encrypts"),
 }
 
 
@@ -102,10 +117,10 @@ def reference(raw):
         "kind": kind,
         "id": id,
         "name": str(name),
-        "type_label": DIRECTORY_TYPES.get(props.get("object_type"), SPECS[kind][2]) if kind == "directory" else SPECS[kind][2],
+        "type_label": {"directory": DIRECTORY_TYPES, "aws": AWS_TYPES}.get(kind, {}).get(props.get("object_type"), SPECS[kind][2]),
         "platform_id": props.get("source_platform_id"),
         "risk_level": props.get("risk_level"),
-        "subtitle": props.get("user_principal_name") or props.get("app_id") or props.get("permission_type") or id,
+        "subtitle": props.get("user_principal_name") or props.get("app_id") or props.get("permission_type") or props.get("arn") or id,
         "properties": props,
         "element_id": raw.get("element_id"),
         "labels": labels,

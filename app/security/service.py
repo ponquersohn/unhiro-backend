@@ -294,7 +294,7 @@ def sources():
                     WHERE t.platform_id = platforms.id AND e.state = 'SUCCESS') AS last_success_at,
                   (SELECT e.state FROM task_executions e JOIN tasks t ON t.id = e.task_id
                     WHERE t.platform_id = platforms.id ORDER BY e.created_at DESC LIMIT 1) AS last_state
-           FROM platforms WHERE platform_type IN ('azure','entraid','active_directory') ORDER BY id"""
+           FROM platforms WHERE platform_type IN ('azure','entraid','active_directory','aws') ORDER BY id"""
     )
     return dict(items=items, total=len(items))
 

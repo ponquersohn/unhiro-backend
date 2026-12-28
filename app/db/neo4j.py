@@ -275,6 +275,23 @@ class Neo4jConnection:
             "CREATE CONSTRAINT entraid_delegated_grant_snapshot_id IF NOT EXISTS FOR (g:EntraIDDelegatedGrant) REQUIRE (g.grant_id,g.source_platform_id,g.snapshot_id) IS UNIQUE",
             "CREATE CONSTRAINT entraid_consent_snapshot IF NOT EXISTS FOR (s:EntraIDConsentSnapshot) REQUIRE s.source_platform_id IS UNIQUE",
             "CREATE INDEX entraid_role_assignment_user IF NOT EXISTS FOR (r:EntraIDDirectoryRoleAssignment) ON (r.user_id,r.source_platform_id)",
+            # ── AWS ──────────────────────────────────────────────────────────
+            "CREATE CONSTRAINT aws_arn IF NOT EXISTS FOR (n:AWSObject) REQUIRE (n.source_platform_id, n.arn) IS UNIQUE",
+            "CREATE INDEX aws_object_id IF NOT EXISTS FOR (n:AWSObject) ON (n.object_id)",
+            "CREATE INDEX aws_unit IF NOT EXISTS FOR (n:AWSObject) ON (n.source_platform_id, n.unit)",
+            "CREATE INDEX aws_account_unit IF NOT EXISTS FOR (n:AWSObject) ON (n.source_platform_id, n.account_id, n.unit)",
+            "CREATE INDEX aws_account IF NOT EXISTS FOR (n:AWSAccount) ON (n.source_platform_id, n.account_id)",
+            *[
+                f"CREATE INDEX {label}_{name} IF NOT EXISTS FOR (n:{label}) ON ({fields})"
+                for label in ("AWSIAMUser", "AWSIAMRole", "AWSPolicy", "AWSAccessKey", "AWSResource")
+                for name, fields in (("inventory", "n.source_platform_id,n.name,n.arn"),
+                                     ("account", "n.source_platform_id,n.account_id"))
+            ],
+            # The risk engine finds an object by its own label, platform and id for every finding it writes.
+            *[
+                f"CREATE INDEX {label}_id IF NOT EXISTS FOR (n:{label}) ON (n.source_platform_id, n.object_id)"
+                for label in ("AWSObject", "AWSAccount", "AWSIAMUser", "AWSIAMRole", "AWSAccessKey", "AWSResource", "AWSSecret")
+            ],
             # ── Active Directory ─────────────────────────────────────────────
             "CREATE CONSTRAINT ad_object_id IF NOT EXISTS FOR (n:ADObject) REQUIRE (n.object_id, n.source_platform_id) IS UNIQUE",
             "CREATE INDEX ad_object_sid IF NOT EXISTS FOR (n:ADObject) ON (n.sid)",
@@ -298,7 +315,7 @@ class Neo4jConnection:
                 f"CREATE INDEX {label}_unhiro_tags IF NOT EXISTS FOR (n:{label}) ON (n.unhiro_tags_stamp)"
                 for label in (
                     "EntraIDUser", "EntraIDGroup", "EntraIDServicePrincipal", "EntraIDAppRegistration",
-                    "AzureObject", "ADObject", "Persona",
+                    "AzureObject", "ADObject", "AWSObject", "Persona",
                 )
             ],
             # Finds the Entra account synced from an on-premises one

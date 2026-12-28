@@ -123,6 +123,11 @@ class PlatformService:
             config["tenant_id"] = linked_tenant(self.db, config["linked_platform_id"])
             if previous and any(previous.get(k) != config[k] for k in ("tenant_id", "linked_platform_id")):
                 raise ValueError("Create a new platform to change tenants")
+        if request.platform_type == "aws" and previous:
+            # Set by the first read; the form does not know them.
+            config |= {k: previous.get(k, "") for k in ("account_id", "organization_id")}
+            if "external_id" not in request.config.model_fields_set:
+                config["external_id"] = previous.get("external_id", "")
         return config
 
     def create_platform(self, request: AnyPlatformRequest) -> AnyPlatform:

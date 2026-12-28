@@ -33,3 +33,4 @@ __all__ = [
     "WorkerSetting",
 ]
 from app.models.db.azure import Coverage
+from app.models.db.aws import AWSCoverage

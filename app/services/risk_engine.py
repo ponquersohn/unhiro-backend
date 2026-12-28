@@ -36,6 +36,13 @@ ENTITY_CONFIG: Dict[Tuple[Optional[str], str], Tuple[str, str]] = {
     ("active_directory", "group"): ("ADGroup", "object_id"),
     ("active_directory", "domain"): ("ADDomain", "object_id"),
     ("active_directory", "certificate_template"): ("ADCertificateTemplate", "object_id"),
+    ("aws", "object"): ("AWSObject", "object_id"),
+    ("aws", "account"): ("AWSAccount", "object_id"),
+    ("aws", "user"): ("AWSIAMUser", "object_id"),
+    ("aws", "role"): ("AWSIAMRole", "object_id"),
+    ("aws", "access_key"): ("AWSAccessKey", "object_id"),
+    ("aws", "resource"): ("AWSResource", "object_id"),
+    ("aws", "secret"): ("AWSSecret", "object_id"),
     (None, "persona"): ("Persona", "id"),
     (None, "principal"): ("Persona", "id"),  # legacy alias
     (None, "identity"): ("Persona", "id"),  # legacy alias

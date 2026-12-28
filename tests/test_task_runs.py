@@ -35,7 +35,8 @@ def test_every_platform_setting_can_be_shown_in_the_form(platform_type):
     for name, spec in properties.items():
         assert fields[name].title, name
         ui = spec.get("ui", {})
-        assert ui.keys() <= {"section", "required", "immutable", "hidden", "when", "platform_type"}, name
+        assert ui.keys() <= {"section", "required", "immutable", "hidden", "when", "platform_type", "labels"}, name
+        assert "labels" not in ui or ui["labels"].keys() == set(spec["enum"]), name
         assert ui.get("when", {}).keys() <= properties.keys(), name
 
 
