@@ -5,7 +5,7 @@ Main FastAPI application entry point.
 import logging
 from contextlib import asynccontextmanager
 
-from app.api.v1 import reports, dashboard, graph, health, identities, live_details, workbench
+from app.api.v1 import ai, reports, dashboard, graph, health, identities, live_details, workbench
 from app.api.v1 import permission_risk as permission_risk_api
 from app.api.v1 import risk as risk_api
 from app.api.v1 import tags as tags_api
@@ -101,6 +101,7 @@ app.add_middleware(
 )
 
 # Include routers
+app.include_router(ai.router, prefix=settings.API_PREFIX, tags=["AskAI"])
 app.include_router(health.router, prefix=settings.API_PREFIX, tags=["Health"])
 app.include_router(settings_credentials.router, prefix=settings.API_PREFIX, tags=["Credentials Management"])
 app.include_router(settings_platforms.router, prefix=settings.API_PREFIX, tags=["Platforms"])

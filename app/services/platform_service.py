@@ -109,6 +109,10 @@ class PlatformService:
 
     def _config(self, request, previous=None):
         config = request.config.model_dump(mode="json")
+        if request.platform_type == "anthropic":
+            from app.integrations.anthropic.connection import credential_key
+
+            credential_key(self.db, config["credential_id"])
         if request.platform_type == "entraid":
             known = (previous or {}).get("tenant_id")
             tenant = (config.get("tenant_id") or "").strip() or known

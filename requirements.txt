@@ -1,7 +1,7 @@
 # Web Framework
 fastapi==0.115.0
 uvicorn[standard]==0.32.0
-pydantic==2.9.2
+pydantic==2.11.10
 pydantic-settings==2.5.2
 
 # Azure SDK
@@ -27,9 +27,12 @@ watchdog==6.0.0
 # Utilities
 python-dotenv==1.0.1
 python-dateutil==2.9.0
-httpx[http2]==0.27.2
+httpx[http2]==0.28.1
 tenacity==9.0.0
 
 argon2-cffi
 PyJWT[crypto]>=2.10.1
 msal>=1.31
+
+claude-agent-sdk==0.2.205
+mcp>=1.23,<2
