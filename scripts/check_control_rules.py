@@ -16,7 +16,7 @@ def check(tx):
             statement.replace("AzureRiskTarget", "RiskFixtureTarget"), params or {}
         ).data()
 
-    graph = SimpleNamespace(execute_query=query, execute_write=query)
+    graph = SimpleNamespace(execute_query=query, execute_write=query, read_query=query)
     engine = RiskEngine(None, graph)
     engine.incremental = True
     engine.phase = "relationship"

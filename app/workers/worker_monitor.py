@@ -61,7 +61,8 @@ class SchedulerThread:
         from app.services.scheduler_service import release
 
         self._stop.set()
-        self._thread.join(timeout=15)
+        if self._thread.is_alive():  # a worker can stop before its scheduler started
+            self._thread.join(timeout=15)
         try:
             release(self.owner)
         except Exception as e:
