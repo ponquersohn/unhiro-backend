@@ -109,10 +109,6 @@ class PlatformService:
 
     def _config(self, request, previous=None):
         config = request.config.model_dump(mode="json")
-        if request.platform_type == "anthropic":
-            from app.integrations.anthropic.connection import credential_key
-
-            credential_key(self.db, config["credential_id"])
         if request.platform_type == "entraid":
             known = (previous or {}).get("tenant_id")
             tenant = (config.get("tenant_id") or "").strip() or known
@@ -208,6 +204,10 @@ class PlatformService:
             logger.error(f"Platform with name '{unique_name}' already exists")
             raise ValueError(f"Platform with name '{unique_name}' already exists")
 
+    def _collection_platforms(self):
+        # AskAI reuses its existing storage but has no collection tasks.
+        return self.db.query(Platform).filter(Platform.platform_type != "anthropic")
+
     def get_platform(self, platform_id: int) -> Optional[AnyPlatform]:
         """
         Get a specific platform by ID.
@@ -218,7 +218,7 @@ class PlatformService:
         Returns:
             AnyPlatform object or None if not found
         """
-        db_platform = self.db.query(Platform).filter(Platform.id == platform_id).first()
+        db_platform = self._collection_platforms().filter(Platform.id == platform_id).first()
         if not db_platform:
             return None
         return self.platform_from_db_platform(db_platform)
@@ -252,7 +252,7 @@ class PlatformService:
         Returns:
             Tuple of (platforms, total_count) where platforms are AnyPlatform objects
         """
-        query = self.db.query(Platform)
+        query = self._collection_platforms()
 
         # Filter out system platforms unless SHOW_SYSTEM_DATA is enabled
         if not settings.SHOW_SYSTEM_DATA:
@@ -288,7 +288,7 @@ class PlatformService:
         Raises:
             ValueError: If trying to edit a system platform with SHOW_SYSTEM_DATA=False
         """
-        db_platform = self.db.query(Platform).filter(Platform.id == platform_id).first()
+        db_platform = self._collection_platforms().filter(Platform.id == platform_id).first()
         if not db_platform:
             return None
 
@@ -344,7 +344,7 @@ class PlatformService:
         Raises:
             ValueError: If trying to delete a system platform
         """
-        db_platform = self.db.query(Platform).filter(Platform.id == platform_id).first()
+        db_platform = self._collection_platforms().filter(Platform.id == platform_id).first()
         if not db_platform:
             return False
 

@@ -3,7 +3,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from app.api.schemas.base import AuditableSchema
-from app.integrations.base import PlatformDefinition
+from app.integrations.base import Access, PlatformDefinition
 
 
 class AnthropicConfig(BaseModel):
@@ -28,6 +28,10 @@ class AnthropicDefinition(PlatformDefinition):
     platform_type = "anthropic"
     display_name = "Anthropic"
     version = "1.0.0"
-    description = "Claude models for AskAI"
+    description = "Claude models for AskAI."
+    access = (
+        Access("Anthropic API key", "Sends AskAI questions, and the context a user shares with them, to Claude."),
+    )
+    access_note = "Save it as an Anthropic API key credential. The connection collects nothing."
     supports_default_task = False
     supports_test_connection = False

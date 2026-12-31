@@ -4,7 +4,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from app.api.schemas.base import AuditableSchema
 from app.core.config import settings
-from app.integrations.base import PlatformDefinition
+from app.integrations.base import Access, PlatformDefinition
 
 from .graph import LINKS, NATIVE
 from .tasks import DevOpsPollTask
@@ -55,7 +55,21 @@ class DevOpsPlatform(AuditableSchema):
 class DevOpsDefinition(PlatformDefinition):
     platform_type = "azure_devops"
     display_name = "Azure DevOps"
-    description = "Read project inventory and pipeline access with a PAT, app registration, managed identity or workload identity."
+    description = "Projects, repositories and pipelines, and the Azure access pipelines can use."
+    access = (
+        Access("Project and Team: Read", "Projects (vso.project)."),
+        Access("Graph: Read", "Groups and members (vso.graph)."),
+        Access("Identity: Read", "Accounts (vso.identity)."),
+        Access("Build: Read", "Pipelines (vso.build)."),
+        Access("Code: Read", "Repositories and branch policies (vso.code)."),
+        Access("Service Connections: Read", "Service connections (vso.serviceendpoint)."),
+        Access("Agent Pools: Read", "Agent pools (vso.agentpools)."),
+        Access("Variable Groups: Read", "Names of variable groups; values are never kept (vso.variablegroups_read)."),
+        Access("Member Entitlement Management: Read", "Users of the organization (vso.memberentitlementmanagement)."),
+    )
+    access_note = ("These are the scopes of a personal access token (PAT), which also has the limits of its user. An app registration or "
+                   "managed identity has no scopes: add it to the organization and give it read access to each project. "
+                   "What the credential cannot read is shown as missing coverage.")
     version = "1.0.0"
     default_task = DevOpsPollTask()
     available_tasks: ClassVar = [default_task]

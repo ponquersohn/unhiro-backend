@@ -3,7 +3,7 @@ from typing import ClassVar, Literal
 from pydantic import BaseModel, Field
 
 from app.api.schemas.base import AuditableSchema
-from app.integrations.base import PlatformDefinition
+from app.integrations.base import Access, PlatformDefinition
 
 from .tasks.import_facts import CyeraImportTask
 
@@ -40,6 +40,10 @@ class CyeraDefinition(PlatformDefinition):
     platform_type = "cyera"
     display_name = "Cyera"
     version = "1.0.0"
-    description = "Sensitive data each user can reach, for the Data Blast Radius"
+    description = "Sensitive data each user can reach, for the Data Blast Radius."
+    access = (
+        Access("Cyera API client", "Its client ID and secret, able to read identities and datastores."),
+    )
+    access_note = "Save it as a Client ID and secret credential. Unhiro only reads from Cyera."
     default_task = CyeraImportTask()
     available_tasks: ClassVar = [default_task]

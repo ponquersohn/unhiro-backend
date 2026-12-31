@@ -7,7 +7,7 @@ from collections import deque
 from tempfile import TemporaryDirectory
 
 from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient, create_sdk_mcp_server, tool
-from claude_agent_sdk.types import ResultMessage, StreamEvent
+from claude_agent_sdk.types import ResultMessage, StreamEvent, SystemMessage
 from starlette.concurrency import run_in_threadpool
 
 from app.db.neo4j import get_neo4j
@@ -15,6 +15,7 @@ from app.integrations.anthropic.connection import AnthropicConnection
 from app.integrations.anthropic.graph_identity import resolve_graph_identity
 from app.integrations.anthropic.guide import INVESTIGATIONS, SYSTEM_PROMPT, saved_investigation
 from app.services.graph import explore
+from app.workers.task_log import log_event
 
 logger = logging.getLogger(__name__)
 
@@ -24,6 +25,33 @@ ACCESS_RELATIONS = {
     "HAS_DELEGATED_GRANT", "GRANTS_SCOPE", "TO_RESOURCE", "HAS_ACCESS_POLICY",
 }
 FOLLOW_RELATIONS = {"MEMBER_OF", "HAS_AZURE_ASSIGNMENT", "HAS_DELEGATED_GRANT"}
+
+
+def failure(provider: AnthropicConnection, status: int | None = None, reason: str = "request_failed") -> dict:
+    """An error event: text for the user, and a fixed reason that is safe to log."""
+    service = "The Anthropic gateway" if provider.use_gateway else "Anthropic"
+    if status in (401, 403):
+        reason = "key_rejected"
+        text = f"{service} rejected the API key. It may have expired or been revoked. Replace it in Settings → Credentials."
+    elif status == 404:
+        reason = "not_found"
+        text = f"{service} did not find the model or address. Check the model in Settings → AskAI."
+    elif status == 429:
+        reason = "rate_limited"
+        text = f"{service} is limiting requests. Try again later."
+    elif status is not None and status >= 500:
+        reason = "service_error"
+        text = f"{service} is failing. Try again later."
+    elif reason == "timeout":
+        text = f"{service} did not answer in time. Try again later."
+    else:
+        text = "AskAI could not complete this request. Check the connection and model in Settings → AskAI."
+    if status is not None:
+        text += f" (HTTP {status})"
+        reason += f" HTTP {status}"
+    log_event(logger, f"AskAI failed: {reason}", logging.ERROR)
+    return {"type": "error", "text": text, "reason": reason}
+
 
 def graph_evidence(graph: dict) -> dict:
     neo = get_neo4j()
@@ -94,6 +122,7 @@ async def reply(
     show_graph = False
     workbench = None
     graph_identities: list[str] = []
+    last_status: int | None = None
 
     @tool("read_access", "Read bounded access evidence for the object selected in Graph Explorer.", {})
     async def read_access(_args):
@@ -189,7 +218,14 @@ async def reply(
                 await client.query(json.dumps(prompt))
                 streamed = False
                 async for message in client.receive_response():
-                    if isinstance(message, StreamEvent):
+                    if isinstance(message, SystemMessage) and message.subtype == "api_retry":
+                        last_status = message.data.get("error_status")
+                        # The CLI retries a rejected key for minutes; it will not start working.
+                        if last_status in (401, 403):
+                            yield failure(provider, last_status)
+                            return
+                    elif isinstance(message, StreamEvent):
+                        last_status = None  # a retry worked; a later failure has another cause
                         event = message.event
                         delta = event.get("delta", {})
                         if event.get("type") == "content_block_delta" and delta.get("type") == "text_delta":
@@ -197,7 +233,7 @@ async def reply(
                             yield {"type": "text", "text": delta["text"]}
                     elif isinstance(message, ResultMessage):
                         if message.is_error or message.subtype != "success":
-                            yield {"type": "error", "text": "Claude could not complete this request. Check the connection and model in AI Features."}
+                            yield failure(provider, message.api_error_status, message.subtype if message.subtype != "success" else "request_failed")
                         else:
                             if not streamed and message.result:
                                 yield {"type": "text", "text": message.result}
@@ -208,5 +244,5 @@ async def reply(
                             if workbench:
                                 yield {"type": "workbench", **workbench}
     except Exception as exc:
-        logger.warning("AskAI request failed (%s)", type(exc).__name__)
-        yield {"type": "error", "text": "AskAI could not complete this request. Try again or check the Anthropic connection."}
+        reason = "timeout" if isinstance(exc, TimeoutError) else type(exc).__name__
+        yield failure(provider, last_status, reason)

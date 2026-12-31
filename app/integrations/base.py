@@ -2,8 +2,11 @@
 Abstract base classes for the platform system.
 """
 
+import inspect
 import logging
 from abc import abstractmethod
+from dataclasses import asdict, dataclass
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from app.models.db.credential import Credential
@@ -14,6 +17,15 @@ from fastapi import FastAPI
 logger = logging.getLogger(__name__)
 
 
+@dataclass(frozen=True)
+class Access:
+    """One permission a platform needs, in the words of the product that grants it."""
+
+    name: str
+    purpose: str
+    required: bool = True
+
+
 class PlatformDefinition:
     """Metadata about a platform."""
 
@@ -21,6 +33,9 @@ class PlatformDefinition:
     display_name: str
     version: str
     description: str
+    # Shown when a platform is added or edited: what its credential must be allowed to do.
+    access: tuple[Access, ...] = ()
+    access_note: str = ""
     relationship_labels: tuple[str, ...] = ()
     relationships: dict[str, str] = {}
     # Native property, matching values, default mechanism, variant mechanism and shared kind.
@@ -38,6 +53,12 @@ class PlatformDefinition:
         """Register all API routes with the FastAPI application."""
 
     @classmethod
+    def guide(cls) -> str:
+        """Setup guide for the portal: `guide.md` beside the definition, written for its users."""
+        path = Path(inspect.getfile(cls)).with_name("guide.md")
+        return path.read_text(encoding="utf-8") if path.exists() else ""
+
+    @classmethod
     def to_dict(cls) -> Dict[str, Any]:
         """Convert to dict for API responses."""
         return {
@@ -45,6 +66,9 @@ class PlatformDefinition:
             "display_name": cls.display_name,
             "version": cls.version,
             "description": cls.description,
+            "access": [asdict(a) for a in cls.access],
+            "access_note": cls.access_note,
+            "guide": cls.guide(),
             "supports_test_connection": cls.supports_test_connection,
             "supports_default_task": cls.supports_default_task,
             "default_task": cls.default_task.to_dict() if cls.default_task else None,

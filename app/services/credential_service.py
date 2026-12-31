@@ -171,14 +171,14 @@ class CredentialManager:
         """List credentials with pagination, optionally filtered by enabled status."""
         query = self.db.query(Credential)
         if enabled_only:
-            query = query.filter(Credential.enabled is True)
-        return query.offset(skip).limit(limit).all()
+            query = query.filter(Credential.enabled.is_(True))
+        return query.order_by(Credential.id).offset(skip).limit(limit).all()
 
     def _count_credentials(self, enabled_only: bool = False) -> int:
         """Count total credentials, optionally filtered by enabled status."""
         query = self.db.query(Credential)
         if enabled_only:
-            query = query.filter(Credential.enabled is True)
+            query = query.filter(Credential.enabled.is_(True))
         return query.count()
 
     def update_credential(

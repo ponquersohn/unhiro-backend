@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.api.schemas.base import AuditableSchema
 from app.core.config import settings
-from app.integrations.base import PlatformDefinition
+from app.integrations.base import Access, PlatformDefinition
 
 from .resources import TYPES
 from .tasks.full_poll import AWSPollTask
@@ -150,8 +150,13 @@ class AWSDefinition(PlatformDefinition):
     platform_type = "aws"
     display_name = "Amazon Web Services"
     version = "1.0.0"
-    description = ("Accounts, identities, policies, secrets and keys, and who can use them. One account or a whole "
-                   "organization. Needs a read-only access key.")
+    description = ("Accounts, identities, policies, secrets and keys, and who can use them, in one account or a whole organization.")
+    access = (
+        Access("SecurityAudit", "Policy by AWS, for describe and list calls."),
+        Access("Unhiro read policy", "The exact calls Unhiro makes for IAM, secrets, KMS keys and regions. Reading contents, such as the value of a secret, is denied."),
+        Access("Organization read calls", "For an organization: its accounts, OUs and policies.", False),
+    )
+    access_note = "You don't have to put this together: Connect has ready commands and a CloudFormation template that create it."
     default_task = AWSPollTask()
     available_tasks: ClassVar = [default_task]
 

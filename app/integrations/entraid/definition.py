@@ -2,7 +2,7 @@ from typing import Any, Dict, List, Literal, Optional
 
 from app.api.schemas.base import AuditableSchema
 from app.core.config import settings
-from app.integrations.base import PlatformDefinition, PlatformTask
+from app.integrations.base import Access, PlatformDefinition, PlatformTask
 from app.integrations.entraid.api.v1.apps import router as apps
 from app.integrations.entraid.api.v1.entities import router as entities
 from app.integrations.entraid.api.v1.credentials import router as credentials
@@ -106,8 +106,15 @@ class EntraIdDefinition(PlatformDefinition):
     platform_type: str = "entraid"
     display_name: str = "Azure EntraID"
     version: str = "1.0.0"
-    description: str = ("Microsoft Entra ID directory, apps and access. Needs the Directory.Read.All "
-                        "application permission; read only (see docs/required-permissions.md).")
+    description: str = "Users, groups, applications and their access in one Microsoft Entra ID tenant."
+    access = (
+        Access("Directory.Read.All", "Users, groups, applications, owners, consent, directory roles and role assignments."),
+        Access("AuditLog.Read.All", "Last sign-in of users, with Collect additional attributes. Also needs Entra ID P1 or P2.", False),
+        Access("User-LifeCycleInfo.Read.All", "Leave date of employees, with Collect additional attributes.", False),
+        Access("CustomSecAttributeAssignment.Read.All", "Custom security attributes, with Collect additional attributes.", False),
+    )
+    access_note = ("Grant these as Microsoft Graph application permissions, not delegated ones, and give admin consent. "
+                   "Unhiro only reads and never needs a ReadWrite permission. Without an optional permission, only its fields are left out.")
     default_task: Optional[PlatformTask] = FullEntraPollTask()
     available_tasks: List[PlatformTask] = [FullEntraPollTask()]
 

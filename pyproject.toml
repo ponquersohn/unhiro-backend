@@ -45,4 +45,4 @@ where = ["."]
 include = ["app*"]
 
 [tool.setuptools.package-data]
-app = ["db/migrations/*.sql"]
+app = ["db/migrations/*.sql", "integrations/*/guide.md"]

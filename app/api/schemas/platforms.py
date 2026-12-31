@@ -17,7 +17,6 @@ from pydantic import BaseModel, Field, model_validator
 # =============================================================================
 
 from app.integrations.active_directory.definition import ActiveDirectoryConfig, ActiveDirectoryPlatform
-from app.integrations.anthropic.definition import AnthropicConfig, AnthropicPlatform
 from app.integrations.aws.definition import AWSConfig, AWSPlatform
 from app.integrations.azure_devops.definition import DevOpsConfig, DevOpsPlatform
 from app.integrations.azure.definition import AzureConfig, AzurePlatform
@@ -26,7 +25,6 @@ from app.integrations.cyera.definition import CyeraConfig, CyeraPlatform
 AnyPlatform = Union[
     ActiveDirectoryPlatform,
     AWSPlatform,
-    AnthropicPlatform,
     AzurePlatform,
     DevOpsPlatform,
     CyeraPlatform,
@@ -185,14 +183,9 @@ class AWSRequest(BasePlatformRequest):
     config: AWSConfig = Field(default_factory=AWSConfig)
 
 
-class AnthropicRequest(BasePlatformRequest):
-    platform_type: Literal["anthropic"] = "anthropic"
-    config: AnthropicConfig
-
-
 # The discriminator keeps validation errors to the platform type that was sent.
 AnyPlatformRequest = Annotated[
-    Union[EntraIDPlatformRequest, SystemPlatformRequest, AzureRequest, DevOpsRequest, AWSRequest, CyeraRequest, ActiveDirectoryRequest, AnthropicRequest],
+    Union[EntraIDPlatformRequest, SystemPlatformRequest, AzureRequest, DevOpsRequest, AWSRequest, CyeraRequest, ActiveDirectoryRequest],
     Field(discriminator="platform_type"),
 ]
 
@@ -213,7 +206,6 @@ AllPlatformRequests = {
     "aws": AWSRequest,
     "azure": AzureRequest,
     "azure_devops": DevOpsRequest,
-    "anthropic": AnthropicRequest,
     "cyera": CyeraRequest,
     "entraid": EntraIDPlatformRequest,
     "system": SystemPlatformRequest,

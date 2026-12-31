@@ -29,29 +29,47 @@ class AnthropicConnection:
 def credential_key(db: Session, credential_id: int) -> str:
     record = db.get(Credential, credential_id)
     if not record or not record.enabled or record.credential_type != "token":
-        raise ValueError("Select an enabled Anthropic API key")
+        raise ValueError("Select an enabled AskAI credential")
     credential = CredentialManager(db).credential_from_db_credential(record)
     if credential.token_type != "Anthropic API key" or not credential.token:
-        raise ValueError("Select an enabled Anthropic API key")
+        raise ValueError("Select an enabled AskAI credential")
     return credential.token
 
 
 def gateway_url() -> str:
     base_url = (settings.UNHIRO_ANTHROPIC_GATEWAY_URL or "").strip().rstrip("/")
-    url = urlsplit(base_url)
-    if url.scheme != "https" or not url.hostname or url.username or url.password or url.query or url.fragment:
+    try:
+        url = urlsplit(base_url)
+        valid = (
+            url.scheme == "https" and url.hostname and url.port != 0
+            and url.username is None and not url.query and not url.fragment
+            and not any(c.isspace() for c in base_url)
+        )
+    except ValueError:
+        valid = False
+    if not valid:
         raise ValueError("The server needs an HTTPS Anthropic gateway URL")
     return base_url
+
+
+def from_credential(db: Session, credential_id: int, connection_type: str) -> AnthropicConnection:
+    if connection_type not in settings.UNHIRO_ASKAI_CONNECTION_TYPES:
+        raise ValueError("This AskAI connection type is disabled on this server")
+    if connection_type == "gateway":
+        url = gateway_url()
+        return AnthropicConnection(credential_key(db, credential_id), url, use_gateway=True)
+    return AnthropicConnection(credential_key(db, credential_id))
+
+
+def connection_type(platform: Platform) -> str:
+    return "gateway" if platform.config.get("use_gateway") else "direct"
 
 
 def resolve(db: Session, platform_id: int) -> AnthropicConnection:
     platform = db.get(Platform, platform_id)
     if not platform or platform.platform_type != "anthropic" or not platform.enabled:
-        raise ValueError("Select an enabled Anthropic platform")
-    key = credential_key(db, platform.config["credential_id"])
-    if platform.config.get("use_gateway"):
-        return AnthropicConnection(key, gateway_url(), use_gateway=True)
-    return AnthropicConnection(key)
+        raise ValueError("Configure an enabled connection in Settings → AskAI")
+    return from_credential(db, platform.config.get("credential_id"), connection_type(platform))
 
 
 def list_models(provider: AnthropicConnection) -> list[dict[str, str]]:
