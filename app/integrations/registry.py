@@ -14,12 +14,13 @@ logger = logging.getLogger(__name__)
 
 from app.integrations.active_directory.definition import ActiveDirectoryDefinition
 from app.integrations.aws.definition import AWSDefinition
+from app.integrations.azure_devops.definition import DevOpsDefinition
 from app.integrations.azure.definition import AzureDefinition
 from app.integrations.cyera.definition import CyeraDefinition
 
 from app.integrations.anthropic.definition import AnthropicDefinition
 
-all_platforms = [SystemDefinition, EntraIdDefinition, AzureDefinition, AWSDefinition, CyeraDefinition, ActiveDirectoryDefinition, AnthropicDefinition]
+all_platforms = [SystemDefinition, EntraIdDefinition, AzureDefinition, DevOpsDefinition, AWSDefinition, CyeraDefinition, ActiveDirectoryDefinition, AnthropicDefinition]
 
 
 class PlatformRegistry:

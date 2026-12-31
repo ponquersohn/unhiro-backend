@@ -96,7 +96,10 @@ class RuleUpdateRequest(BaseModel):
 
 
 class RuleTestRequest(BaseModel):
-    """Unsaved changes to try; anything left out comes from the saved rule."""
+    """Unsaved changes to try. Drafts without a saved rule also supply the target."""
+
+    platform_type: Optional[str] = None
+    entity_type: Optional[str] = None
 
     condition_query: Optional[str] = None
     condition_params: Optional[Dict[str, Any]] = None
@@ -162,6 +165,25 @@ def _run_to_response(run: RiskEvaluationRun) -> RunResponse:
 
 
 # ── Rule endpoints ─────────────────────────────────────────────────────────
+
+
+@router.get("/risk/relationships")
+def relationship_paths():
+    """Only physical relationship names can appear in editable Cypher."""
+    from app.services.graph.catalog import ACCESS_LABELS, catalog
+    from app.services.risk_engine import ENTITY_CONFIG
+
+    return {
+        "capabilities": sorted(ACCESS_LABELS),
+        "targets": [
+            {"platform": platform or "", "entity": entity, "label": label, "key": key}
+            for (platform, entity), (label, key) in ENTITY_CONFIG.items()
+        ],
+        "relationships": [
+            {"type": name, "kinds": sorted({kind for _, kind in owners.values()})}
+            for name, owners in sorted(catalog().mappings.items())
+        ],
+    }
 
 
 @router.get("/risk/rules", response_model=PaginatedResponse[RuleResponse])
@@ -296,11 +318,19 @@ def test_rule(
     db=Depends(get_db),
     neo4j=Depends(get_neo4j),
 ):
-    rule = RuleService(db).get_rule(rule_id)
-    if not rule:
-        raise HTTPException(status_code=404, detail="Rule not found")
+    draft = request or RuleTestRequest()
+    if rule_id == "draft" and draft.condition_query and draft.entity_type:
+        from app.services.risk_engine import ENTITY_CONFIG
+
+        if (draft.platform_type or None, draft.entity_type) not in ENTITY_CONFIG:
+            raise HTTPException(422, "Select a supported risk target")
+        rule = RuleDefinition(platform_type=draft.platform_type or None, entity_type=draft.entity_type,
+                              requires_rule_ids=[], condition_params={})
+    else:
+        rule = RuleService(db).get_rule(rule_id)
+        if not rule:
+            raise HTTPException(status_code=404, detail="Rule not found")
     try:
-        draft = request or RuleTestRequest()
         condition_query = draft.condition_query or rule.condition_query
         values = dict(rule.condition_params or {}) if draft.condition_params is None else draft.condition_params
         FindingService(neo4j).check_query(condition_query, values, needs_source=False)

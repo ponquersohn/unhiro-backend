@@ -10,7 +10,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, Iterator, List, Optional, Sequence, Set, Tuple
 
-from .policy import NO, YES, Audience, Decision, Grant, Guard, Identity, Policy, Resource, decide
+from .policy import NO, UNKNOWN, YES, Audience, Decision, Grant, Guard, Identity, Policy, Resource, decide
 from .resources import TYPES, Capability, ResourceType, capabilities
 from .services.iam import account_arn, principal_arn, principals
 
@@ -48,6 +48,7 @@ class Loader:
     def __init__(self, conn, platform_id: int):
         self.conn, self.platform = conn, platform_id
         self._scopes: Dict[str, Scope] = {}
+        self._directories: Dict[str, Directory] = {}
 
     def _read(self, query: str, **params) -> List[Dict[str, Any]]:
         return self.conn.execute_query(query, {"p": self.platform, **params})
@@ -81,6 +82,10 @@ class Loader:
 
     def identities(self, account_id: Optional[str] = None, arns: Optional[Iterable[str]] = None) -> Directory:
         """A whole account, or single identities of any account."""
+        if arns is None and account_id in self._directories:
+            # Access.of_account adds outside principals to its local copy.
+            directory = self._directories[account_id]
+            return Directory(identities=directory.identities.copy(), nodes=directory.nodes.copy())
         if arns is None:
             who, params = "MATCH (i:AWSObject {source_platform_id: $p, account_id: $account}) WHERE (i:AWSIAMUser OR i:AWSIAMRole)", {"account": account_id}
         else:
@@ -108,6 +113,10 @@ class Loader:
                 policies=tuple(documents[p] for p in own.get(arn, ())), guards=guards,
                 organization_id=scope.organization_id, organization_path=scope.path,
                 session_tags=bool(node.get("session_tags")))
+        if arns is None and account_id:
+            if len(self._directories) >= 8:
+                self._directories.pop(next(iter(self._directories)))
+            self._directories[account_id] = Directory(identities=found.identities.copy(), nodes=found.nodes.copy())
         return found
 
     def _policies(self, arns: Set[str]) -> Dict[str, Policy]:
@@ -155,6 +164,15 @@ class Loader:
             organization_id=scope.organization_id, values=values)
 
 
+def applicable(node, capability):
+    usage = node.get("usage")
+    if capability.key == "sign":
+        return usage == "SIGN_VERIFY"
+    if capability.key == "decrypt" and usage:
+        return usage == "ENCRYPT_DECRYPT"
+    return True
+
+
 class Access:
     """Answers about the resources of one account."""
 
@@ -181,8 +199,13 @@ class Access:
     def users_of(self, node: Dict[str, Any], capability: Capability, needed: Dict[Tuple[str, str], List[Dict[str, Any]]]
                  ) -> Dict[str, Decision]:
         """Identity ARN → decision, for everyone not plainly denied."""
+        if not applicable(node, capability):
+            return {}
         found = {i.arn: d for i, d in self._audience(capability.action).decide(self.loader.as_resource(node))}
         for need in capability.needs:
+            if not needed.get((node["arn"], need.relation)):
+                missing = Decision(UNKNOWN, need.action, need.relation)
+                found = {arn: d.requiring(missing) for arn, d in found.items()}
             for target in needed.get((node["arn"], need.relation), ()):
                 if not found:
                     return found
@@ -262,9 +285,10 @@ def _bodies(node, indexes) -> List[Dict[str, Any]]:
     return [s for i, s in enumerate(as_list(json.loads(node["resource_policy"])["Statement"])) if i in indexes]
 
 
-def who_can(conn, platform_id: int, node: Dict[str, Any], capability_key: str, chains: bool = True) -> Dict[str, Any]:
+def who_can(conn, platform_id: int, node: Dict[str, Any], capability_key: str, chains: bool = True,
+            *, loader: Optional[Loader] = None) -> Dict[str, Any]:
     """Everyone who can use one resource, directly or by first becoming another role."""
-    loader = Loader(conn, platform_id)
+    loader = loader or Loader(conn, platform_id)
     _, capability = capabilities()[capability_key]
     account = node["account_id"]
     needed = needed_by(loader, {node["arn"]: node})
@@ -288,7 +312,9 @@ def who_can(conn, platform_id: int, node: Dict[str, Any], capability_key: str, c
                 step = {"arn": role_arn, "object_id": people[role_arn]["object_id"], "name": people[role_arn]["name"]}
                 reached[arn] = [step, *reached[role_arn]]
                 answer = min((decision.result, *(e["result"] for e in entries if e["arn"] == role_arn)), key=lambda r: -ORDER[r])
-                entries.append({**_entry(people[arn], decision, reached[arn]), "result": answer})
+                following_decision = next(e for e in entries if e["arn"] == role_arn)
+                entries.append({**_entry(people[arn], decision, reached[arn]), "result": answer,
+                                "needs": [following_decision]})
                 if people[arn]["object_type"] == "role":
                     following.append(arn)
             if len(entries) > MOST:
@@ -328,7 +354,7 @@ def _trusted(loader, access, roles, direct) -> List[Dict[str, Any]]:
     return found[:MOST]
 
 
-def reach_of(conn, platform_id: int, identity: Dict[str, Any]) -> Dict[str, Any]:
+def reach_of(conn, platform_id: int, identity: Dict[str, Any], *, include_trust=False) -> Dict[str, Any]:
     """What one identity can use, and which roles it can become."""
     loader = Loader(conn, platform_id)
     arn, account = identity["arn"], identity["account_id"]
@@ -343,8 +369,12 @@ def reach_of(conn, platform_id: int, identity: Dict[str, Any]) -> Dict[str, Any]
     found = []
     for node in nodes.values():
         for capability in TYPES[node["object_type"]].capabilities if node.get("object_type") in TYPES else ():
+            if not applicable(node, capability):
+                continue
             decision = decide(who, capability.action, loader.as_resource(node))
             for need in capability.needs if decision.answer is not NO else ():
+                if not needed.get((node["arn"], need.relation)):
+                    decision = decision.requiring(Decision(UNKNOWN, need.action, need.relation))
                 for target in needed.get((node["arn"], need.relation), ()):
                     decision = decision.requiring(decide(who, need.action, loader.as_resource(target, **need.values(node))))
             if decision.answer is not NO:
@@ -356,8 +386,18 @@ def reach_of(conn, platform_id: int, identity: Dict[str, Any]) -> Dict[str, Any]
         RETURN properties(r) AS r LIMIT 5000""", {"p": platform_id, "arn": arn, "account": account})}
     become = [_entry(role, d) for role in roles.values() if role["arn"] != arn
               and (d := decide(who, ASSUME, loader.as_resource(role))).answer is not NO]
+    if include_trust:
+        for role in roles.values():
+            # Updating trust is an IAM management action, independent of STS role assumption.
+            if role["account_id"] != account:
+                continue
+            decision = decide(who, "iam:UpdateAssumeRolePolicy", _on(role["arn"], account))
+            if decision.answer is not NO:
+                found.append({**_entry(role, decision), "capability": "change_role_trust",
+                              "title": "can change role trust"})
     order = lambda e: (ORDER[e["result"]], e["name"].lower())  # noqa: E731
-    return {"resources": sorted(found, key=order)[:MOST], "resources_total": len(found),
+    return {"scan_limited": len(elsewhere) >= 1000 or len(roles) >= 5000,
+            "resources": sorted(found, key=order)[:MOST], "resources_total": len(found),
             "roles": sorted(become, key=order)[:MOST], "roles_total": len(become),
             "limits_known": loader.scope(account).limits_known}
 

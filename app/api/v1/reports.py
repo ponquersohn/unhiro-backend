@@ -12,6 +12,7 @@ from app.db.postgres import SessionLocal
 from app.integrations.azure.services import resource_access
 from app.integrations.azure.services.access_specs import SPECS
 from app.models.db.task_execution import TaskExecution
+from app.services.graph.catalog import Filters
 
 router = APIRouter()
 CREDENTIAL = "credential-health"
@@ -131,10 +132,22 @@ def access_models():
     return resource_access.current(graph_version())
 
 
-def access_model(slug):
+def access_model(slug, params):
     if slug not in ACCESS:
         raise HTTPException(404, "Unknown report")
-    return access_models()[slug]
+    model = access_models()[slug]
+    if params.get("view") == "grants" or params.get("family") or params.get("certainty"):
+        from app.integrations.azure.services.reach_report import ReachReport
+        if not isinstance(model, ReachReport):
+            return model
+        direct = params.get("view") == "grants"
+        if direct:
+            model = model.direct
+        return model.filtered(Filters(
+            family=params.get("family", ""), certainty=params.get("certainty", ""),
+            scope=(params.get("scope_key") or params.get("grant_scope", "")) if direct else "",
+        ))
+    return model
 
 
 def access_filters(params):
@@ -142,33 +155,79 @@ def access_filters(params):
 
 
 def access_report(slug, params):
-    model = access_model(slug)
+    model = access_model(slug, params)
     filters = access_filters(params)
     metrics, findings = model.spec.summary(model, model.select(filters))
-    return dict(groups=model.groups(filters), metrics=metrics, findings=findings,
-                generated=datetime.now(timezone.utc))
+    report = dict(groups=model.groups(filters), metrics=metrics, findings=findings,
+                  generated=datetime.now(timezone.utc))
+    if params.get("view") == "grants" and hasattr(model, "table"):
+        level = params.get("grant_scope")
+        if level in ("management group", "subscription"):
+            report["scopes"] = model.table.scopes.get(level, {})
+    return report
 
 
 @router.get("/{slug}/paths")
-def access_paths(slug: str, key: str = Query(..., max_length=200), limit: int = Query(200, ge=0, le=5000)):
-    model = access_model(slug)
+def access_paths(slug: str, request: Request, key: str = Query(..., max_length=200), limit: int = Query(200, ge=0, le=5000)):
+    model = access_model(slug, request.query_params)
     principal = model.by_key.get(key)
     if principal is None:
         raise HTTPException(404, "Not found in the current report")
     return {"principal": principal, "paths": model.path_rows(key, limit)}
 
 
+def grant_table(slug):
+    if slug not in ("key-vault-access", "storage-access"):
+        raise HTTPException(422, "Direct grants are available for vaults and storage accounts")
+    return access_models()[slug].grants
+
+
+def export_grants(slug, params, search):
+    from dataclasses import astuple, fields
+
+    from app.integrations.azure.services.grant_table import Grant
+
+    table = grant_table(slug)
+
+    def lines():
+        buffer = io.StringIO()
+        writer = csv.writer(buffer)
+        writer.writerow([f.name for f in fields(Grant)])
+        for row in table.select(params, search):
+            writer.writerow(astuple(row))
+            if buffer.tell() > 1 << 16:
+                yield buffer.getvalue()
+                buffer.seek(0)
+                buffer.truncate()
+        yield buffer.getvalue()
+
+    return StreamingResponse(lines(), media_type="text/csv", headers={
+        "Content-Disposition": f'attachment; filename="{slug}-grants.csv"'
+    })
+
+
 @router.get("/{slug}/export")
-def access_export(slug: str, request: Request, what: str = Query("principals", pattern="^(principals|paths)$"),
+def access_export(slug: str, request: Request, what: str = Query("principals", pattern="^(principals|paths|grants)$"),
                   search: str = Query("", max_length=200)):
-    model = access_model(slug)
+    if what == "grants":
+        return export_grants(slug, request.query_params, search)
+    model = access_model(slug, request.query_params)
     spec = model.spec
     rows = model.select(access_filters(request.query_params), search)
     columns = ["name", "kind", "level", "reach", "via", "status", spec.total,
                *(level.field for level in spec.levels.values()), "paths", "app_id", "upn", "object_id"]
+    shared = slug in ("key-vault-access", "storage-access")
+    if shared:
+        columns += ["certainty"]
     path_columns = ["principal", "principal_kind", "principal_app_id", "principal_upn", "principal_object_id",
                     "grant", "type", "access", "scope", "scope_kind", "scope_arm_id", "via", "nested", "status",
                     spec.total, spec.names]
+    if shared:
+        path_columns += ["families", "relationships", "native_kinds", "certainty", "operations"]
+
+    direct = shared and request.query_params.get("view") == "grants"
+    if direct:
+        path_columns += ["grant_id", "role_id", "permissions"]
 
     def lines():
         buffer = io.StringIO()
@@ -179,28 +238,35 @@ def access_export(slug: str, request: Request, what: str = Query("principals", p
                 writer.writerow([row.get(c) for c in columns])
             else:
                 for path in model.path_rows(row["key"]):
+                    details = ["; ".join(sorted({p[k] for p in path["evidence"]}))
+                               for k in ("family", "relationship_kind", "native_kind", "certainty", "detail")] if shared else []
+                    if direct:
+                        details.extend(path[k] for k in ("grant_id", "role_id", "permissions"))
                     writer.writerow([row["name"], row["kind"], row["app_id"], row["upn"], row["object_id"],
                                      path["grant"], path["type"], "; ".join(path["access"]), path["scope"],
                                      path["scope_kind"], path["scope_arm_id"], path["via"], path["nested"],
-                                     path["status"], path["resources"], "; ".join(path["resource_names"])])
+                                     path["status"], path["resources"], "; ".join(path["resource_names"]), *details])
             if buffer.tell() > 1 << 16:
                 yield buffer.getvalue()
                 buffer.seek(0)
                 buffer.truncate()
         yield buffer.getvalue()
 
+    if direct:
+        slug += "-grants"
     name = f"{slug}-{what}-{datetime.now(timezone.utc):%Y%m%d}.csv"
     return StreamingResponse(lines(), media_type="text/csv",
                              headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 
 @router.get("")
-def gallery():
+def gallery(legacy_access: bool = True):
     identities = aggregate(EXEC, {})
     own = {s: aggregate(s, {}) for s in OWN_POPULATION}
     result = {s: summarize(s, own.get(s, identities)) for s in REPORTS if s not in ACCESS}
-    result.update({s: access_report(s, {}) for s in ACCESS})
-    return {s: result[s] for s in REPORTS}
+    if legacy_access:
+        result.update({s: access_report(s, {}) for s in ACCESS})
+    return {s: result[s] for s in REPORTS if s in result}
 
 
 @router.get("/{slug}")
@@ -213,8 +279,10 @@ def report(slug: str, request: Request):
 @router.get("/{slug}/rows")
 def rows(slug: str, request: Request, search: str = Query("", max_length=200),
          page: int = Query(1, ge=1), size: int = Query(25, ge=1, le=100)):
+    if request.query_params.get("view") == "assignments":
+        return grant_table(slug).page(request.query_params, search, page, size)
     if slug in ACCESS:
-        found = access_model(slug).select(access_filters(request.query_params), search)
+        found = access_model(slug, request.query_params).select(access_filters(request.query_params), search)
         items = found[(page - 1) * size: page * size]
         return {"items": items, "more": len(found) > page * size, "total": len(found)}
     base, fields, filters = population(slug, request.query_params)

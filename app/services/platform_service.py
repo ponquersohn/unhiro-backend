@@ -121,7 +121,9 @@ class PlatformService:
             if known and tenant.lower() != known.lower():
                 raise ValueError("Create a new platform to change tenants")
             config["tenant_id"] = tenant
-        if request.platform_type == "azure":
+        if request.platform_type == "azure_devops" and previous and previous["organization"] != config["organization"]:
+            raise ValueError("Create a new platform to change organizations")
+        if request.platform_type in ("azure", "azure_devops"):
             from app.services.microsoft import linked_tenant
 
             config["tenant_id"] = linked_tenant(self.db, config["linked_platform_id"])
@@ -352,12 +354,19 @@ class PlatformService:
 
         if db_platform.platform_type == "entraid" and any(
             a.config.get("linked_platform_id") == platform_id
-            for a in self.db.query(Platform).filter_by(platform_type="azure")
+            for a in self.db.query(Platform).filter(Platform.platform_type.in_(["azure", "azure_devops"]))
         ):
-            raise ValueError("Remove linked Azure platforms first")
+            raise ValueError("Remove linked Azure and Azure DevOps platforms first")
         source_platform = db_platform.platform_type == "cyera"
         self.db.delete(db_platform)
         self.db.commit()
+        if db_platform.platform_type == "azure_devops":
+            from app.db.neo4j import get_neo4j
+
+            get_neo4j().execute_write(
+                "MATCH (n:ADOObject {source_platform_id:$p}) OPTIONAL MATCH (n)-[:HAS_FINDING]->(f:RiskFinding) DETACH DELETE n,f",
+                {"p": platform_id},
+            )
         if source_platform:
             from app.db.neo4j import get_neo4j
             from app.services.blast_radius import store

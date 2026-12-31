@@ -5,7 +5,7 @@ Main FastAPI application entry point.
 import logging
 from contextlib import asynccontextmanager
 
-from app.api.v1 import ai, reports, dashboard, graph, health, identities, live_details, workbench
+from app.api.v1 import ai, reach, reports, dashboard, graph, health, identities, live_details, workbench
 from app.api.v1 import permission_risk as permission_risk_api
 from app.api.v1 import risk as risk_api
 from app.api.v1 import tags as tags_api
@@ -69,12 +69,15 @@ async def lifespan(app: FastAPI):
     logger.info("Initializing Neo4j constraints")
     neo4j_conn.init_constraints()
 
-    # The access reports take a while to calculate: start before anyone asks.
+    # Validate connector registrations before serving any graph queries.
+    from app.services.graph.catalog import catalog
+
+    catalog()
+
+    # Build the principal reports once in the background when the API starts.
     import threading
 
-    from app.api.v1.reports import access_models
-
-    threading.Thread(target=access_models, name="access-reports-warmup", daemon=True).start()
+    threading.Thread(target=reports.access_models, name="access-reports-warmup", daemon=True).start()
 
     logger.info("Application startup complete")
 
@@ -114,6 +117,7 @@ app.include_router(tags_api.router, prefix=settings.API_PREFIX, tags=["Tags"])
 
 # Cross-platform identity browser (read-only)
 app.include_router(identities.router, prefix=f"{settings.API_PREFIX}/identities", tags=["Identities"])
+app.include_router(reach.router, prefix=settings.API_PREFIX, tags=["Reach"])
 app.include_router(reports.router, prefix=f"{settings.API_PREFIX}/reports", tags=["Reports"])
 app.include_router(live_details.router, prefix=settings.API_PREFIX, tags=["Live details"])
 

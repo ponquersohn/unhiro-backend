@@ -50,6 +50,7 @@ KMS_KEY = ResourceType(
                  "kms:ListResourceTags"),
     read=read, closed=True,
     capabilities=(Capability("decrypt", "can decrypt with the key", "kms:Decrypt"),
+                  Capability("sign", "can sign with the key", "kms:Sign"),
                   Capability("change_key_policy", "can change who may use the key", "kms:PutKeyPolicy")),
     columns=(Column("manager", "Managed by"), Column("state", "State"), Column("usage", "Usage"),
              Column("description", "Description")),

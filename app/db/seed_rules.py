@@ -551,6 +551,10 @@ from app.integrations.azure.rules import RULES as AZURE_RULES
 
 BUILTIN_RULES.extend(AZURE_RULES)
 
+from app.integrations.azure_devops.rules import RULES as DEVOPS_RULES
+
+BUILTIN_RULES.extend(DEVOPS_RULES)
+
 
 from app.db.control_rules import control_rules
 

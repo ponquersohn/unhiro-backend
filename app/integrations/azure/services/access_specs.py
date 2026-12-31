@@ -30,15 +30,31 @@ def _uncollected(model):
 
 # ── Key vaults ────────────────────────────────────────────────────────────────
 
-# Access policies with the same permissions are one path, over all their vaults.
-POLICIES = """
-MATCH (v:AzureKeyVault)-[:HAS_ACCESS_POLICY]->(p:AzureAccessPolicy)-[:GRANTS_TO]->(h)
-WHERE v.legacy AND any(c IN p.capabilities WHERE c IN $caps)
-WITH h, apoc.coll.sort([c IN p.capabilities WHERE c IN $caps]) AS caps,
-     CASE WHEN coalesce(p.conditional, false) THEN 'conditional' ELSE 'active' END AS status,
-     collect(DISTINCT elementId(v)) AS resources
-RETURN 'Access policy' AS name, caps, null AS scope, null AS scope_name, null AS scope_arm_id,
-       'vault' AS scope_kind, status, [elementId(h)] AS holders, resources"""
+def _policies(neo, resources):
+    """Collapse identical legacy permissions for one holder into a set of vaults."""
+    import json
+
+    found = {}
+    for row in neo.execute_query("""
+        MATCH (v:AzureKeyVault)-[:HAS_ACCESS_POLICY]->(p:AzureAccessPolicy)
+        WHERE v.legacy
+        OPTIONAL MATCH (p)-[:GRANTS_TO]->(h)
+        RETURN elementId(h) AS holder, p.detail AS policy, p.conditional AS conditional,
+               p.arm_id AS grant_id, p.principal AS principal,
+               elementId(v) AS vault, v.source_platform_id AS platform"""):
+        policy = json.loads(row["policy"] or "{}")
+        permissions = {key: sorted(verbs or []) for key, verbs in (policy.get("permissions") or {}).items()}
+        detail = json.dumps({"permissions": permissions}, sort_keys=True)
+        status = "conditional" if row["conditional"] else "active"
+        key = (row["platform"], row["holder"] or row.get("principal"), status, policy.get("applicationId"), detail)
+        if key not in found:
+            found[key] = {"name": "Access policy", "mode": "policy", "policy": detail, "role": None,
+                          "scope": None, "scope_kind": "vault", "scope_arm_id": None, "status": status,
+                          "holders": [row["holder"]] if row["holder"] else [], "resources": set(),
+                          "assignments": []}
+        found[key]["resources"].add(row["vault"])
+        found[key]["assignments"].append((row["holder"], row.get("grant_id"), row.get("principal"), row["vault"]))
+    return list(found.values())
 
 
 def _vault_summary(model, rows):
@@ -46,8 +62,7 @@ def _vault_summary(model, rows):
     return ({"Principals": len(rows), "Can read secrets": read, "Can control vaults": control,
              "Control from MG or subscription": broad},
             _findings(
-                (broad, f"Review {broad} principals that control vaults from management group or subscription "
-                        "level: they can give themselves access to every secret below."),
+                (broad, f"Review {broad} principals with Control over vaults from a management group or subscription."),
                 (control - broad, f"Confirm the {control - broad} other vault controllers are expected."),
                 (read, f"Check that {read} principals still need to read the secrets they can read."),
                 _people(rows)))
@@ -69,7 +84,7 @@ VAULTS = Spec(
         "use keys": Level("use_vaults", {"can_use_keys": "rbac"}),
     },
     conditions={"rbac": lambda v: not v["legacy"], "legacy": lambda v: v["legacy"]},
-    own_grants=lambda neo, _: [dict(r) for r in neo.execute_query(POLICIES, {"caps": sorted(VAULTS.caps)})],
+    own_grants=_policies,
     own_condition="legacy",
     summary=_vault_summary,
 )
@@ -163,16 +178,17 @@ DATA = ("blobServices/containers/blobs/", "fileServices/fileshares/files/", "que
 
 
 def _storage_summary(model, rows):
-    read, control = _count(rows, "account keys", "change data", "read data"), _count(rows, "control")
+    read, control = _count(rows, "control", "account keys", "read data"), _count(rows, "control")
     broad = _broad(rows, "control")
     keys = _count(rows, "account keys")
+    missing = sum(1 for r in model.resources if r.get("shared_key") is None)
     public = sum(1 for a in model.resources if a.get("public_blobs"))
     return ({"Principals": len(rows), "Can read data": read, "Can control accounts": control,
              "Control from MG or subscription": broad},
             _findings(
-                _uncollected(model),
-                (broad, f"Review {broad} principals that control storage accounts from management group or "
-                        "subscription level: they can give themselves access to all data below."),
+                (missing,
+                 f"Shared key access is unknown for {missing} accounts. Check collection coverage."),
+                (broad, f"Review {broad} principals with Control over storage accounts from a management group or subscription."),
                 (keys, f"{keys} principals can get account keys, which give full access to the data and are not tied "
                        "to a person. Turning off shared key access closes this path."),
                 (public, f"{public} storage accounts allow containers to be opened to anonymous readers."),

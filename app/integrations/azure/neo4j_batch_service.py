@@ -33,7 +33,9 @@ FIELDS = {
 # which cost up to ~10 minutes per subscription when snapshots rotated.
 DROP_UNREFERENCED = """MATCH (n:AzureObject:AzureResource {source_platform_id:$p,subscription:$sub})
 WHERE n.incomplete AND NOT n:AzureKeyVault AND NOT EXISTS {
-  MATCH (a:AzureObject {source_platform_id:$p, scope:n.arm_id}) WHERE a:AzureRoleAssignment }
+  MATCH (a:AzureObject {source_platform_id:$p, scope:n.arm_id})
+  USING INDEX SEEK a:AzureObject(source_platform_id, scope)
+  WHERE a:AzureRoleAssignment }
 DETACH DELETE n"""
 
 
@@ -383,6 +385,7 @@ def link_principals(graph, p, linked, managed=True):
     for label, field, relation, incoming in [
         ("AzureRoleAssignment", "[a.principal]", "HAS_AZURE_ASSIGNMENT", True),
         ("AzureAccessPolicy", "[a.principal]", "GRANTS_TO", False),
+        ("AzureResource", "a.admin_principals", "AZURE_CLUSTER_ADMIN", True),
         ("AzureResource", "a.identities" if managed else "[]", "USES_MANAGED_IDENTITY", False),
     ]:
         edge = f"(a)<-[r:{relation}]-(b)" if incoming else f"(a)-[r:{relation}]->(b)"
@@ -393,7 +396,7 @@ def link_principals(graph, p, linked, managed=True):
             "r", "DELETE r", **args,
         )
         targets = ["EntraIDServicePrincipal"]
-        if label != "AzureResource":
+        if relation != "USES_MANAGED_IDENTITY":
             targets += ["EntraIDUser", "EntraIDGroup"]
         for target in targets:
             in_batches(

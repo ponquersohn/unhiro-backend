@@ -20,6 +20,7 @@ PANEL_PROPS = (
     "permission_type", "permission_name", "api_name", "expires_at", "role_name", "consent_type",
     "kind", "type", "location", "subscription_id", "risk_finding_count", "is_assignable_to_role",
     "object_type", "sam_account_name", "employee_id", "distinguished_name", "sid",
+    "project", "coverage", "gate", "open_access", "scheme", "default_branch", "protected",
     "arn", "account_id", "region", "is_admin",
 )
 
@@ -27,6 +28,7 @@ PANEL_PROPS = (
 EDGE_PROPS = (
     "effective_risk_level", "risk_reasons", "consent_granted", "consent_type",
     "confidence", "capabilities", "reason", "collected",
+    "relation", "coverage", "all_pipelines", "branch", "scope", "role", "capability", "detail",
     "rights", "applies_to", "enforced", "services", "via", "condition_keys",
 )
 
@@ -67,11 +69,12 @@ def node(raw: Dict[str, Any], side: Optional[str] = None, parent: Optional[str] 
 
 
 def edge(source: str, target: str, relation: str, props: Optional[Dict[str, Any]] = None,
-         derived: bool = False, label: Optional[str] = None) -> Dict[str, Any]:
+         derived: bool = False, label: Optional[str] = None, labels=(), identity=None) -> Dict[str, Any]:
     props = serial(props or {})
     return {
         "data": {
-            "id": f"{source}|{relation}|{target}" + (f"|{label}" if derived and label else ""),
+            **relations.catalog().describe(relation, labels, props),
+            "id": f"{source}|{relation}|{target}" + (f"|{identity}" if identity else ""),
             "source": source,
             "target": target,
             "relation": relation,
@@ -98,6 +101,7 @@ def group(anchor: str, relation: str, outgoing: bool, kind: str, key: Optional[s
             "risk_level": level,
             "side": view.side,
             "group": {
+                **relations.catalog().describe(relation),
                 "anchor": anchor,
                 "relation": relation,
                 "outgoing": outgoing,
@@ -119,7 +123,16 @@ def group_edge(anchor: str, group_node: Dict[str, Any]) -> Dict[str, Any]:
     info = group_node["data"]["group"]
     gid = group_node["data"]["id"]
     source, target = (anchor, gid) if info["outgoing"] else (gid, anchor)
-    return edge(source, target, info["relation"], derived=info["relation"] == relations.CONTROLS)
+    relation = info["relation"]
+    if relation in relations.REVERSE:
+        source, target = target, source
+    item = edge(source, target, relation, derived=relation in relations.ACCESS_LABELS or relation == relations.CONTROLS)
+    for key in ("family", "relationship_kind", "native_kind", "native_kinds"):
+        if key in info:
+            item["data"][key] = info[key]
+    if relation in relations.REVERSE and "relationship_kind" in info:
+        item["data"]["label"] = info["relationship_kind"].lower().replace("_", " ")
+    return item
 
 
 class Elements:
@@ -167,7 +180,7 @@ def from_workbench_rows(rows: Iterable[Dict[str, Any]], max_nodes: int = 500) ->
             if value.get("_relationship"):
                 source, target = visit_node(value.get("source")), visit_node(value.get("target"))
                 if source and target:
-                    out.add_edge(edge(source, target, value.get("type") or "RELATED", value.get("properties")))
+                    out.add_edge(edge(source, target, value.get("type") or "RELATED", value.get("properties"), labels=value["source"].get("_labels", [])))
             elif value.get("_path"):
                 for item in value.get("nodes") or []:
                     visit_node(item)
@@ -200,6 +213,7 @@ def summary_entry(relation: str, outgoing: bool, kind: str, key: Optional[str], 
                   grouped: bool, anchor: str) -> Dict[str, Any]:
     view = relations.view(relation, outgoing)
     return {
+        **relations.catalog().describe(relation),
         "anchor": anchor,
         "relation": relation,
         "outgoing": outgoing,

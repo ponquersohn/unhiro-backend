@@ -49,12 +49,16 @@ SECRET = ResourceType(
     permissions=("secretsmanager:ListSecrets", "secretsmanager:GetResourcePolicy", "kms:DescribeKey"),
     read=read,
     relations=("ENCRYPTED_BY",),
-    capabilities=(Capability("read_secret", "can read the secret", "secretsmanager:GetSecretValue", needs=(
-        Need("ENCRYPTED_BY", "kms:Decrypt", lambda s: {
-            "kms:ViaService": f"secretsmanager.{s['region']}.amazonaws.com",
-            "kms:EncryptionContext:SecretARN": s["arn"], "kms:EncryptionContextKeys": ["SecretARN", "SecretVersionId"],
-        }),
-    )),),
+    capabilities=(
+        Capability("read_secret", "can read the secret", "secretsmanager:GetSecretValue", needs=(
+            Need("ENCRYPTED_BY", "kms:Decrypt", lambda s: {
+                "kms:ViaService": f"secretsmanager.{s['region']}.amazonaws.com",
+                "kms:EncryptionContext:SecretARN": s["arn"], "kms:EncryptionContextKeys": ["SecretARN", "SecretVersionId"],
+            }),
+        )),
+        Capability("write_secret", "can change the secret value", "secretsmanager:PutSecretValue"),
+        Capability("change_secret_policy", "can change the secret policy", "secretsmanager:PutResourcePolicy"),
+    ),
     columns=(Column("rotation_enabled", "Rotated", "boolean"), Column("last_changed", "Last changed", "date"),
              Column("last_accessed", "Last read", "date"), Column("description", "Description")),
     contents=("secretsmanager:GetSecretValue", "secretsmanager:BatchGetSecretValue"),

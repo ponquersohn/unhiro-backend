@@ -71,6 +71,23 @@ def finding_graph(neo, kind, id, finding_id, platform_id=None):
                 params,
             ))
 
+    if kind == "azure_devops":
+        for record in (evidence.get("supporting_records") or [evidence])[:12]:
+            if not isinstance(record, dict) or not record.get("connection_id"):
+                continue
+            add(path_rows(
+                """MATCH path=(n)-[:ADO_AUTHORIZED]->(c:ADOConnection {uid:$connection})
+                   -[g:ADO_AZURE_ACCESS]->(a:AzureObject {uid:$target})
+                   WHERE elementId(n)=$eid AND g.capability=$capability""",
+                {"connection": record["connection_id"], "target": record.get("target"),
+                 "capability": record.get("capability")},
+            ))
+            add(path_rows(
+                """MATCH path=(n)-[:ADO_AUTHORIZED]->(c:ADOConnection {uid:$connection})
+                   -[:ADO_RUNS_AS]->(sp) WHERE elementId(n)=$eid""",
+                {"connection": record["connection_id"]},
+            ))
+
     direct_rules = {
         "user_guest_owns_app": ("OWNED_BY", "other:Persona AND other.kind='workload'"),
         "group_owns_app": ("OWNED_BY", "other:Persona AND other.kind='workload'"),

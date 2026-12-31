@@ -125,6 +125,23 @@ class AWSPlatform(AuditableSchema):
 
 
 class AWSDefinition(PlatformDefinition):
+    relationship_labels = ("AWSObject",)
+    relationships = {
+        "CONTAINS": "CONTAINS",
+        "MEMBER_OF": "MEMBER_OF",
+        "HAS_CREDENTIAL": "HAS_CREDENTIAL",
+        "HAS_POLICY": "HAS_POLICY",
+        "HAS_PERMISSIONS_BOUNDARY": "RESTRICTED_BY",
+        "TRUSTS_PRINCIPAL": "TRUSTS",
+        "ALLOWS_PRINCIPAL": "HAS_GRANT",
+        "ENCRYPTED_BY": "ENCRYPTED_BY",
+    }
+    relationship_variants = {
+        "HAS_POLICY": ("policy_type", ("scp", "rcp"), "identity_policy_attachment",
+                       "organization_policy_attachment", "RESTRICTED_BY"),
+    }
+    reach_provider = "app.integrations.aws.reach"
+
     @classmethod
     def security(cls):
         from app.security.registry import integration

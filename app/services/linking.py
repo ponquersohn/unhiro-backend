@@ -110,6 +110,10 @@ def link_all(db, conn, progress: Callable[[str, int, str], None]) -> Dict[str, A
         for key, n in authorization.refresh(db, conn, platform).items():
             totals[key] += n
     report["azure"] = totals
+    from app.integrations.azure_devops import graph as devops
+
+    progress("azure_devops", 85, "Linking Azure DevOps accounts and service connections")
+    report["azure_devops"] = devops.link(conn)
     progress("names", 90, "Updating identity names")
     refresh_identity_names(conn)
     return report

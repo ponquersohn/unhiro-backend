@@ -208,6 +208,12 @@ class SystemTestFailingTaskConfig(TaskBase):
         from_attributes = True
 
 
+class DevOpsPollTaskConfig(TaskBase):
+    task_definition_name: Literal["app.integrations.azure_devops.tasks.DevOpsPollTask"] = (
+        "app.integrations.azure_devops.tasks.DevOpsPollTask"
+    )
+
+
 class FullAzurePollTaskConfig(TaskBase):
     task_definition_name: Literal["app.integrations.azure.tasks.full_poll.FullAzurePollTask"] = (
         "app.integrations.azure.tasks.full_poll.FullAzurePollTask"
@@ -242,6 +248,7 @@ class SchedulerTaskConfig(TaskBase):
 
 AnyTask = Union[
     FullEntraPollTaskConfig,
+    DevOpsPollTaskConfig,
     FullAzurePollTaskConfig,
     CyeraImportTaskConfig,
     AWSPollTaskConfig,

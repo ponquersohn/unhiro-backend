@@ -21,6 +21,11 @@ class PlatformDefinition:
     display_name: str
     version: str
     description: str
+    relationship_labels: tuple[str, ...] = ()
+    relationships: dict[str, str] = {}
+    # Native property, matching values, default mechanism, variant mechanism and shared kind.
+    relationship_variants: dict[str, tuple[str, tuple, str, str, str]] = {}
+    reach_provider = None
     supports_test_connection: bool = True
     supports_default_task: bool = True
     default_task: Optional["PlatformTask"] = None

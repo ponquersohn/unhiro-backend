@@ -80,6 +80,24 @@ class ActiveDirectoryPlatform(AuditableSchema):
 
 
 class ActiveDirectoryDefinition(PlatformDefinition):
+    relationship_variants = {
+        "MEMBER_OF": ("primary", (True,), "member_of", "primary_group", "MEMBER_OF"),
+    }
+    relationship_labels = ("ADObject",)
+    relationships = {
+        "CONTAINS": "CONTAINS",
+        "MEMBER_OF": "MEMBER_OF",
+        "HAS_AD_RIGHT": "GRANTED_PERMISSION",
+        "HAS_INHERITABLE_AD_RIGHT": "GRANTED_PERMISSION",
+        "APPLIES_POLICY_TO": "APPLIES_POLICY_TO",
+        "TRUSTS": "TRUSTS",
+        "ALLOWED_TO_DELEGATE": "DELEGATION_CONFIGURED",
+        "ALLOWED_TO_ACT": "DELEGATION_CONFIGURED",
+        "CAN_READ_PASSWORD": "CAN_READ",
+        "HAS_SID_HISTORY": "CARRIES_IDENTIFIER",
+        "PUBLISHED_BY": "PUBLISHED_BY",
+    }
+
     @classmethod
     def security(cls):
         from app.security.registry import integration

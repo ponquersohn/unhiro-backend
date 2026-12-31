@@ -135,6 +135,9 @@ class LinkTask(PlatformTask):
 
         requests = set(retval["requests"])
         scope = linking.scope_of(requests)
+        if scope == "azure" and retval.get("azure_devops", {}).get("connections"):
+            # Azure grants can change findings on DevOps pipelines.
+            scope = "full"
         try:
             with SessionLocal() as db:
                 if linking.pending():
