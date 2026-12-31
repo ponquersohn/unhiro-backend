@@ -12,9 +12,8 @@ from app.api.schemas.platforms import AnyPlatform, AnyPlatformRequest, config_sc
 from app.core.config import settings
 from app.db.postgres import get_db
 from app.integrations.registry import PlatformRegistry
-from app.security.gate import require_capability
 from app.services.platform_service import PlatformService
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 router = APIRouter()
@@ -86,7 +85,6 @@ def list_platforms(
 @router.post("/settings/platforms", status_code=201, response_model=AnyPlatform)
 def create_platform(
     request: AnyPlatformRequest,
-    http_request: Request,
     db: Session = Depends(get_db),
 ):
     """
@@ -100,8 +98,6 @@ def create_platform(
 
     **Returns:** 201 Created with the created platform.
     """
-    if request.platform_type == "anthropic":
-        require_capability("credentials.manage")(http_request)
     try:
         service = PlatformService(db)
         platform = service.create_platform(request)
@@ -142,7 +138,6 @@ def get_platform(
 def update_platform(
     platform_id: int,
     request: AnyPlatformRequest,
-    http_request: Request,
     db: Session = Depends(get_db),
 ):
     """
@@ -164,13 +159,6 @@ def update_platform(
         existing = service.get_platform(platform_id)
         if not existing:
             raise HTTPException(status_code=404, detail="Platform not found")
-
-        if (
-            request.platform_type == "anthropic"
-            and existing.platform_type == "anthropic"
-            and request.config != existing.config
-        ):
-            require_capability("credentials.manage")(http_request)
 
         # Update platform
         platform = service.update_platform(platform_id, request)

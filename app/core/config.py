@@ -1,4 +1,4 @@
-from typing import Optional
+from typing import Literal, Optional
 
 from pydantic import Field
 from pydantic_settings import BaseSettings
@@ -50,6 +50,9 @@ class Settings(BaseSettings):
     # Redis
     REDIS_URL: str = "redis://redis:6379/0"
 
+    UNHIRO_ASKAI_CONNECTION_TYPES: list[Literal["gateway", "direct"]] = Field(
+        default=["gateway", "direct"], min_length=1
+    )
     # Operator-controlled Anthropic-compatible endpoint, including its API prefix.
     UNHIRO_ANTHROPIC_GATEWAY_URL: Optional[str] = None
 

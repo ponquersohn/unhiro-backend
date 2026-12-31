@@ -5,7 +5,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from app.api.schemas.base import AuditableSchema
 from app.core.config import settings
-from app.integrations.base import PlatformDefinition
+from app.integrations.base import Access, PlatformDefinition
 
 from .services.records import ATTRIBUTE, SECRET
 from .tasks.full_poll import ActiveDirectoryPollTask
@@ -106,7 +106,12 @@ class ActiveDirectoryDefinition(PlatformDefinition):
     platform_type = "active_directory"
     display_name = "Windows Active Directory"
     version = "1.0.0"
-    description = "Accounts, groups, computers and who controls them in one domain. Needs a username and password credential."
+    description = "Accounts, groups, computers and who controls them in one domain."
+    access = (
+        Access("Domain account with read access", "Reads objects and their permissions over LDAPS. An ordinary domain account usually has this; it does not need to be an administrator."),
+        Access("Connection to the domain controller", "The Unhiro worker must reach the LDAPS port, usually 636, and trust its certificate."),
+    )
+    access_note = "Save the account as a Username and password credential. Unhiro only reads and refuses attributes that hold passwords."
     default_task = ActiveDirectoryPollTask()
     available_tasks: ClassVar = [default_task]
 

@@ -18,9 +18,7 @@ from app.integrations.azure_devops.definition import DevOpsDefinition
 from app.integrations.azure.definition import AzureDefinition
 from app.integrations.cyera.definition import CyeraDefinition
 
-from app.integrations.anthropic.definition import AnthropicDefinition
-
-all_platforms = [SystemDefinition, EntraIdDefinition, AzureDefinition, DevOpsDefinition, AWSDefinition, CyeraDefinition, ActiveDirectoryDefinition, AnthropicDefinition]
+all_platforms = [SystemDefinition, EntraIdDefinition, AzureDefinition, DevOpsDefinition, AWSDefinition, CyeraDefinition, ActiveDirectoryDefinition]
 
 
 class PlatformRegistry:

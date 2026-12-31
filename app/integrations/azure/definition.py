@@ -5,7 +5,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from app.api.schemas.base import AuditableSchema
 from app.core.config import settings
-from app.integrations.base import PlatformDefinition
+from app.integrations.base import Access, PlatformDefinition
 
 from .tasks.full_poll import FullAzurePollTask
 
@@ -78,8 +78,12 @@ class AzureDefinition(PlatformDefinition):
     platform_type = "azure"
     display_name = "Microsoft Azure"
     version = "1.0.0"
-    description = ("Azure Resource Manager inventory and access. Needs the Reader role at the tenant root "
-                   "management group (or on each subscription); read only.")
+    description = "Azure subscriptions, resources, and who has access to them."
+    access = (
+        Access("Reader", "Azure role on the tenant root management group, or on each subscription to collect."),
+    )
+    access_note = ("At the root management group, Reader also covers subscriptions created later. Unhiro only reads and never needs "
+                   "Contributor or Owner. Eligible access (PIM) can only be read if the tenant has Entra ID P2 or Entra ID Governance.")
     default_task = FullAzurePollTask()
     available_tasks: ClassVar = [default_task]
 

@@ -1,6 +1,8 @@
 """AskAI configuration and authenticated chat."""
 import json
+import logging
 from typing import Annotated, Literal
+from uuid import uuid4
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -8,19 +10,33 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
+from app.core.config import settings
 from app.db.postgres import SessionLocal, get_db
 from app.integrations.anthropic import connection
 from app.integrations.anthropic.chat import reply
 from app.models.db.ai_feature import AIFeature
-from app.security.service import limit
+from app.models.db.platform import Platform
+from app.security.service import audit, limit
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 CHAT = "chat"
 
 
 class Assignment(BaseModel):
     platform_id: int = Field(gt=0)
+    model_id: str = Field(min_length=1, max_length=200)
+
+
+class AskAIConnection(BaseModel, extra="forbid"):
+    provider: Literal["anthropic"]
+    connection_type: Literal["gateway", "direct"]
+    credential_id: int = Field(gt=0)
+
+
+class AskAIAssignment(AskAIConnection):
     model_id: str = Field(min_length=1, max_length=200)
 
 
@@ -61,13 +77,90 @@ def configured_connection(db: Session, platform_id: int) -> connection.Anthropic
 
 
 def available_models(db: Session, platform_id: int) -> list[dict[str, str]]:
-    provider = configured_connection(db, platform_id)
+    return fetch_models(configured_connection(db, platform_id))
+
+
+def fetch_models(provider: connection.AnthropicConnection) -> list[dict[str, str]]:
+    service = "The gateway" if provider.use_gateway else "Anthropic"
     try:
         return connection.list_models(provider)
-    except (httpx.HTTPError, ValueError, KeyError) as exc:
+    except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
         if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in (401, 403):
-            raise HTTPException(400, "Anthropic rejected this API key") from None
-        raise HTTPException(502, "Could not load models from Anthropic") from None
+            raise HTTPException(400, f"{service} rejected this credential") from None
+        raise HTTPException(502, f"{service} could not provide a model list") from None
+
+
+@router.get("/settings/askai")
+def askai_settings(db: Annotated[Session, Depends(get_db)]):
+    types = list(dict.fromkeys(settings.UNHIRO_ASKAI_CONNECTION_TYPES))
+    gateway = None
+    if "gateway" in types:
+        try:
+            gateway = connection.gateway_url()
+        except ValueError:
+            types.remove("gateway")
+
+    saved = db.get(AIFeature, CHAT)
+    active = None
+    if saved:
+        platform = db.get(Platform, saved.platform_id)
+        if platform and platform.platform_type == "anthropic" and platform.enabled:
+            active = AskAIAssignment(
+                provider="anthropic",
+                connection_type=connection.connection_type(platform),
+                credential_id=platform.config["credential_id"],
+                model_id=saved.model_id,
+            )
+    return {
+        "connection_types": types,
+        "gateway_url": gateway,
+        "assignment": active,
+        "configured": saved is not None,
+    }
+
+
+@router.post("/settings/askai/models")
+def discover_models(body: AskAIConnection, db: Annotated[Session, Depends(get_db)]):
+    try:
+        provider = connection.from_credential(db, body.credential_id, body.connection_type)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+    return fetch_models(provider)
+
+
+def save_assignment(db: Session, body: Assignment):
+    values = body.model_dump()
+    stmt = insert(AIFeature).values(feature=CHAT, **values)
+    db.execute(stmt.on_conflict_do_update(index_elements=[AIFeature.feature], set_=values))
+    db.commit()
+
+
+@router.put("/settings/askai", response_model=AskAIAssignment)
+def save_askai(body: AskAIAssignment, db: Annotated[Session, Depends(get_db)]):
+    if not any(model["id"] == body.model_id for model in discover_models(body, db)):
+        raise HTTPException(400, "Choose an available Anthropic model")
+
+    # Preserve the current record and reuse previous connections after disable.
+    current = db.get(AIFeature, CHAT)
+    candidates = db.query(Platform).filter_by(platform_type="anthropic", enabled=True)
+    if current:
+        candidates = candidates.order_by((Platform.id == current.platform_id).desc())
+    platform = next((
+        p for p in candidates
+        if p.config.get("credential_id") == body.credential_id
+        and connection.connection_type(p) == body.connection_type
+    ), None)
+    if platform is None:
+        platform = Platform(
+            name=f"askai-{uuid4().hex}",
+            display_name="AskAI · Anthropic",
+            platform_type="anthropic",
+            config={"credential_id": body.credential_id, "use_gateway": body.connection_type == "gateway"},
+        )
+        db.add(platform)
+        db.flush()
+    save_assignment(db, Assignment(platform_id=platform.id, model_id=body.model_id))
+    return body
 
 
 @router.get("/settings/ai-models/{platform_id}")
@@ -85,18 +178,17 @@ def assignment(db: Annotated[Session, Depends(get_db)]):
 def assign(body: Assignment, request: Request, db: Annotated[Session, Depends(get_db)]):
     current = db.get(AIFeature, CHAT)
     if current and current.platform_id == body.platform_id and current.model_id == body.model_id:
+        configured_connection(db, body.platform_id)
         return body
     if "credentials.manage" not in request.state.user["capabilities"]:
         raise HTTPException(403)
     if not any(model["id"] == body.model_id for model in available_models(db, body.platform_id)):
         raise HTTPException(400, "Choose an available Anthropic model")
-    values = body.model_dump()
-    stmt = insert(AIFeature).values(feature=CHAT, **values)
-    db.execute(stmt.on_conflict_do_update(index_elements=[AIFeature.feature], set_=values))
-    db.commit()
+    save_assignment(db, body)
     return body
 
 
+@router.delete("/settings/askai", status_code=204)
 @router.delete("/settings/ai-features/chat", status_code=204)
 def disable(db: Annotated[Session, Depends(get_db)]):
     saved = db.get(AIFeature, CHAT)
@@ -112,7 +204,7 @@ def load_chat(request: Request) -> tuple[connection.AnthropicConnection, str, se
     with SessionLocal() as db:
         saved = db.get(AIFeature, CHAT)
         if saved is None:
-            raise HTTPException(409, "AskAI needs a model assigned in Settings → AI Features")
+            raise HTTPException(409, "AskAI needs a model assigned in Settings → AskAI")
         return configured_connection(db, saved.platform_id), saved.model_id, set(user["capabilities"])
 
 
@@ -130,6 +222,12 @@ async def chat(body: ChatRequest, config: Annotated[tuple[connection.AnthropicCo
             can_add_identity={"identities.view", "graph.explore"} <= capabilities,
             can_open_workbench={"workbench.execute", "workbench.queries.view"} <= capabilities,
         ):
+            if event["type"] == "error":
+                # The response already started as 200, so the request itself is audited as a success.
+                try:
+                    await run_in_threadpool(audit, "AskAI answer", "failure", "ai.chat", event.pop("reason"))
+                except Exception:
+                    logger.exception("Could not audit an AskAI failure")
             yield json.dumps(event) + "\n"
 
     return StreamingResponse(

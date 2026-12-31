@@ -86,7 +86,7 @@ class TaskService:
             ValueError: If platform is a system platform
         """
         platform = self.db.query(Platform).filter(Platform.id == platform_id).first()
-        if not platform:
+        if not platform or platform.platform_type == "anthropic":
             raise ValueError(f"Platform {platform_id} not found")
 
         if platform.platform_type == "system" and not settings.SHOW_SYSTEM_DATA:
