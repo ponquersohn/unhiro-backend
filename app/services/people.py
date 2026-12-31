@@ -8,6 +8,9 @@ last. For one account, the first of these that applies:
 3. `home_object_id`  a guest belongs to the person behind the account in its home tenant
 4. `email`           unless several accounts of the same domain share the address
 5. `upn`
+
+An AWS user only joins a person known from another platform: a user name that looks like a
+mail address does not prove that somebody signs in with it.
 """
 
 from collections import Counter, defaultdict
@@ -25,6 +28,9 @@ RETURN u.object_id AS id, u.source_platform_id AS platform, u.user_principal_nam
 DIRECTORY = f"""MATCH (u:ADUser)
 RETURN u.object_id AS id, u.source_platform_id AS platform, u.user_principal_name AS upn, u.mail AS mail,
        u.sid AS sid, {CURRENT}"""
+
+AWS = f"""MATCH (u:AWSIAMUser) WHERE u.email IS NOT NULL
+RETURN u.object_id AS id, u.source_platform_id AS platform, u.email AS mail, {CURRENT}"""
 
 WRITE = """UNWIND $rows AS row
 MATCH (u:%s {object_id: row.id, source_platform_id: row.platform})
@@ -45,7 +51,7 @@ Account = Dict[str, Any]
 Match = Tuple[Account, str, str]  # account, person, how it was matched
 
 
-def match(entra: List[Account], directory: List[Account]) -> Iterator[Tuple[str, Match]]:
+def match(entra: List[Account], directory: List[Account], aws: Iterable[Account] = ()) -> Iterator[Tuple[str, Match]]:
     """(node label, match) for every account that identifies a person."""
     own, homes = {}, defaultdict(list)
     wanted = {u["home"] for u in entra if u["home"]}
@@ -73,16 +79,28 @@ def match(entra: List[Account], directory: List[Account]) -> Iterator[Tuple[str,
     # A mailbox shared within a domain usually belongs to the owner of an admin or
     # service account. The same address in two domains is one person with two accounts.
     used = Counter((a["platform"], a["mail"]) for a in directory if a["mail"])
+    known = {key: key for key in own.values() if key}
+
+    def person(account, who, how):
+        known.setdefault(who, who)
+        return "ADUser", (account, who, how)
+
     for a in directory:
         mail, upn = a["mail"], a["upn"]
         if a["sid"] in synced:
-            yield "ADUser", (a, synced[a["sid"]], "sid")
+            yield person(a, synced[a["sid"]], "sid")
         elif mail and used[a["platform"], mail] == 1:
             # The person may go by another name than this address.
             owners = mails.get(mail, ())
-            yield "ADUser", (a, next(iter(owners)) if len(owners) == 1 else mail, "email")
+            yield person(a, next(iter(owners)) if len(owners) == 1 else mail, "email")
         elif upn:
-            yield "ADUser", (a, upn, "upn")
+            yield person(a, upn, "upn")
+
+    for a in aws:
+        owners = mails.get(a["mail"], ())
+        who = next(iter(owners)) if len(owners) == 1 else known.get(a["mail"])
+        if who:
+            yield "AWSIAMUser", (a, who, "email")
 
 
 def changes(matches: Iterable[Tuple[str, Match]]) -> Iterator[Tuple[str, Dict[str, Any]]]:
@@ -103,8 +121,9 @@ def link(conn) -> Dict[str, int]:
         conn.execute_query(WRITE % label, {"rows": pending.pop(label)})
 
     entra, directory = list(conn.iter_query(ENTRA)), list(conn.iter_query(DIRECTORY))
-    counts["accounts"] = len(entra) + len(directory)
-    for label, row in changes(match(entra, directory)):
+    aws = list(conn.iter_query(AWS))
+    counts["accounts"] = len(entra) + len(directory) + len(aws)
+    for label, row in changes(match(entra, directory, aws)):
         counts["moved" if row.pop("moved") else "relabelled"] += 1
         pending[label].append(row)
         if len(pending[label]) >= BATCH:

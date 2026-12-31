@@ -109,6 +109,10 @@ class PlatformService:
 
     def _config(self, request, previous=None):
         config = request.config.model_dump(mode="json")
+        if request.platform_type == "anthropic":
+            from app.integrations.anthropic.connection import credential_key
+
+            credential_key(self.db, config["credential_id"])
         if request.platform_type == "entraid":
             known = (previous or {}).get("tenant_id")
             tenant = (config.get("tenant_id") or "").strip() or known
@@ -117,12 +121,19 @@ class PlatformService:
             if known and tenant.lower() != known.lower():
                 raise ValueError("Create a new platform to change tenants")
             config["tenant_id"] = tenant
-        if request.platform_type == "azure":
+        if request.platform_type == "azure_devops" and previous and previous["organization"] != config["organization"]:
+            raise ValueError("Create a new platform to change organizations")
+        if request.platform_type in ("azure", "azure_devops"):
             from app.services.microsoft import linked_tenant
 
             config["tenant_id"] = linked_tenant(self.db, config["linked_platform_id"])
             if previous and any(previous.get(k) != config[k] for k in ("tenant_id", "linked_platform_id")):
                 raise ValueError("Create a new platform to change tenants")
+        if request.platform_type == "aws" and previous:
+            # Set by the first read; the form does not know them.
+            config |= {k: previous.get(k, "") for k in ("account_id", "organization_id")}
+            if "external_id" not in request.config.model_fields_set:
+                config["external_id"] = previous.get("external_id", "")
         return config
 
     def create_platform(self, request: AnyPlatformRequest) -> AnyPlatform:
@@ -343,12 +354,19 @@ class PlatformService:
 
         if db_platform.platform_type == "entraid" and any(
             a.config.get("linked_platform_id") == platform_id
-            for a in self.db.query(Platform).filter_by(platform_type="azure")
+            for a in self.db.query(Platform).filter(Platform.platform_type.in_(["azure", "azure_devops"]))
         ):
-            raise ValueError("Remove linked Azure platforms first")
+            raise ValueError("Remove linked Azure and Azure DevOps platforms first")
         source_platform = db_platform.platform_type == "cyera"
         self.db.delete(db_platform)
         self.db.commit()
+        if db_platform.platform_type == "azure_devops":
+            from app.db.neo4j import get_neo4j
+
+            get_neo4j().execute_write(
+                "MATCH (n:ADOObject {source_platform_id:$p}) OPTIONAL MATCH (n)-[:HAS_FINDING]->(f:RiskFinding) DETACH DELETE n,f",
+                {"p": platform_id},
+            )
         if source_platform:
             from app.db.neo4j import get_neo4j
             from app.services.blast_radius import store

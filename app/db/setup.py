@@ -4,6 +4,7 @@ import importlib
 
 
 MODEL_MODULES = (
+    "ai_feature",
     "audit",
     "blast_radius_rule",
     "credential",

@@ -321,7 +321,7 @@ class FindingService:
                    f.evidence AS evidence,
                    f.evaluated_at AS evaluated_at,
                    coalesce(entity.object_id, entity.id, entity.application_object_id, entity.uid) AS entity_id,
-                   head([l IN labels(entity) WHERE l <> 'RiskObject' AND l <> 'Identity' AND l <> 'Credential']) AS entity_label
+                   head([l IN labels(entity) WHERE l <> 'RiskObject' AND l <> 'Identity' AND l <> 'Credential' AND l <> 'AWSObject' AND l <> 'AWSResource' AND l <> 'Scope' AND l <> 'CloudAccount']) AS entity_label
             ORDER BY f.risk_level DESC, f.evaluated_at DESC
             LIMIT $limit
             """,
@@ -339,7 +339,7 @@ class FindingService:
             WITH entity, count(f) AS finding_count, entity.risk_level AS risk_level
             WHERE risk_level IN ['critical', 'high']
             RETURN coalesce(entity.display_name, entity.object_id, entity.id, entity.application_object_id, entity.uid) AS name,
-                   head([l IN labels(entity) WHERE l <> 'RiskObject' AND l <> 'Identity' AND l <> 'Credential']) AS entity_label,
+                   head([l IN labels(entity) WHERE l <> 'RiskObject' AND l <> 'Identity' AND l <> 'Credential' AND l <> 'AWSObject' AND l <> 'AWSResource' AND l <> 'Scope' AND l <> 'CloudAccount']) AS entity_label,
                    coalesce(entity.object_id, entity.id, entity.application_object_id, entity.uid) AS entity_id,
                    risk_level, finding_count
             ORDER BY CASE risk_level WHEN 'critical' THEN 0 ELSE 1 END, finding_count DESC

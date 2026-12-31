@@ -252,31 +252,40 @@ copying AppReg attributes onto the anchor (which is what the current folding doe
 
 ## 8. AWS reference model (native subgraph below the waterline)
 
+Built. Setup, access engine and how to add a resource type: `docs/aws.md`.
+
 ### 8.1 Nodes
 
-- `(:AWSAccount)` — the account boundary (12-digit id). A **scope**, not an Identity.
+Every node is an `:AWSObject`, keyed by ARN and platform. Objects without an ARN of their own hang off their
+owner's (`<owner>#<name>`).
+
+- `(:AWSOrganization:Scope)`, `(:AWSOrganizationalUnit:Scope)`, `(:AWSAccount:Scope:CloudAccount)` — boundaries,
+  **not** Identities.
 - `(:AWSIAMUser:Identity)` — long-lived principal; holds access keys.
-- `(:AWSIAMRole:Identity)` — assumable identity; has a trust policy + attached
-  permission policies. **It authenticates (via assume), so it is an `:Identity`.**
+- `(:AWSIAMRole:Identity)` — assumable identity. It authenticates (via assume), so it is an `:Identity`. Its trust
+  policy is the property `resource_policy`.
 - `(:AWSIAMGroup)` — container, **not** an Identity.
-- `(:AWSPolicy)` — managed or inline policy document. **Not** an Identity.
-- `(:AWSAccessKey:Credential)` — long-lived credential on a user.
-- Resources (`:S3Bucket`, …) — deferred to resource-level work, but slot in here.
+- `(:AWSPolicy)` — managed, inline or organization policy (`policy_type`) with its document. A policy that AWS
+  maintains is one node for all accounts and has no `account_id`.
+- `(:AWSAccessKey:Credential)`, `(:AWSIdentityProvider)`.
+- `(:AWSResource:AWSSecret)`, `(:AWSResource:AWSKMSKey)`, … — one label per registered resource type.
+- `(:AWSExternalPrincipal)` — named in a policy, not read. Reading its account turns the same node into the real one.
 
 ### 8.2 Edges
 
-- `CONTAINS` — `AWSAccount → (user|role|group|policy|resource)` (the boundary).
-- `HAS_IDENTITY` — spine, `Persona → (AWSIAMUser|AWSIAMRole)`.
+- `CONTAINS` — organization → OU → account → (user|role|group|policy|resource).
+- `HAS_IDENTITY` — spine, `Persona → (AWSIAMUser|AWSIAMRole)`. Service-linked and Identity Center roles have none.
 - `HAS_CREDENTIAL` — `AWSIAMUser → AWSAccessKey` (reuses the generic mixin edge).
 - `MEMBER_OF` — `AWSIAMUser → AWSIAMGroup`.
-- `HAS_POLICY` — `(user|group|role) → AWSPolicy`, property `attachment: managed|inline`.
-- `ALLOWS` / `DENIES` — `AWSPolicy → (action/resource)`, carrying effect + conditions
-  (granularity is an open question, §14).
-- `TRUSTS` — `AWSIAMRole → principal`; the role trust policy (who may assume). The
-  principal may be another AWS account/user/role, a **federated** identity (OIDC/SAML —
-  e.g. an Azure workload or a GitHub repo), or a service. Cross-platform when federated.
-- `CAN_ASSUME` — `(user|role|federated identity) → AWSIAMRole` (the actionable
-  assume-role path).
+- `HAS_POLICY` — `(user|group|role|account|OU) → AWSPolicy`.
+- `HAS_PERMISSIONS_BOUNDARY` — `(user|role) → AWSPolicy`.
+- `TRUSTS_PRINCIPAL` — `AWSIAMRole → principal` its trust policy names (account, user, role, service, SAML or OIDC
+  provider). `TRUSTS` keeps its Active Directory meaning.
+- `ALLOWS_PRINCIPAL` — `AWSResource → principal` its own policy or a grant names.
+- `ENCRYPTED_BY` — resource → `AWSKMSKey`.
+
+**There is no `CAN_ASSUME` or "can read" edge.** Naming a principal is not access: other policies, conditions and
+limits decide too. Access is worked out when asked for; only counts are stored on the nodes.
 
 ## 9. GitHub reference model (native subgraph below the waterline)
 

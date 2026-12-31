@@ -3,7 +3,10 @@
 import json
 from fastapi import HTTPException
 
+from app.integrations.aws.resources import TYPES as AWS_RESOURCES
+
 SPECS = {
+    "azure_devops": ("ADOObject", "uid", "Azure DevOps object"),
     "azure": ("AzureObject", "uid", "Azure resource"),
     "apps": ("EntraIDAppRegistration", "app_id", "App registration"),
     "service-principals": ("EntraIDServicePrincipal", "object_id", "Service principal"),
@@ -16,7 +19,20 @@ SPECS = {
     "tenants": ("EntraIDTenant", "tenant_id", "Tenant"),
     "personas": ("Persona", "id", "Identity"),
     "directory": ("ADObject", "object_id", "Active Directory object"),
+    "aws": ("AWSObject", "object_id", "AWS object"),
     "objects": ("", "", "Object"),
+}
+ADO_TYPES = {
+    "organization": "Organization", "project": "Project", "identity": "DevOps identity", "group": "DevOps group",
+    "repository": "Repository", "policy": "Branch policy", "pipeline": "Pipeline", "connection": "Service connection",
+    "variables": "Variable group", "environment": "Environment", "pool": "Agent pool",
+}
+AWS_TYPES = {
+    "organization": "AWS organization", "ou": "AWS organizational unit", "account": "AWS account", "user": "IAM user",
+    "role": "IAM role", "group": "IAM group", "policy": "AWS policy", "access_key": "AWS access key",
+    "identity_provider": "AWS identity provider", "external": "AWS external principal",
+    **{key: f"AWS {t.singular[0].lower()}{t.singular[1:]}" if not t.singular.isupper() else t.singular
+       for key, t in AWS_RESOURCES.items()},
 }
 DIRECTORY_TYPES = {
     "user": "AD user", "computer": "AD computer", "group": "AD group", "service_account": "AD managed service account",
@@ -26,6 +42,15 @@ DIRECTORY_TYPES = {
 }
 LABEL_KINDS = {label: kind for kind, (labels, _, _) in SPECS.items() for label in labels.split("|") if label}
 RELATION_LABELS = {
+    "ADO_POLICY": ("Default branch policies", "Applies to"),
+    "ADO_PREVIOUS": ("Previous evidence (stale)", "Previous evidence (stale)"),
+    "ADO_MEMBER_OF": ("Member of", "Members"),
+    "ADO_BUILDS": ("Builds", "Built by"),
+    "ADO_QUEUED_ON": ("Agent queue", "Pipelines"),
+    "ADO_AUTHORIZED": ("Authorized resources", "Authorized pipelines"),
+    "ADO_RUNS_AS": ("Runs as", "Service connections"),
+    "ADO_ACCOUNT": ("Entra account", "Azure DevOps accounts"),
+    "ADO_AZURE_ACCESS": ("Azure access", "Service connections"),
     "REALIZES": ("App registration", "Service principals"),
     "HAS_REGISTRATION": ("App registrations", "Workload identity"),
     "HAS_IDENTITY": ("Accounts", "Identity"),
@@ -41,6 +66,7 @@ RELATION_LABELS = {
     "HAS_DIRECTORY_ROLE": ("Directory roles", "Assigned user"),
     "DEFINED_BY": ("Resource API", "Exposed permissions"),
     "MEMBER_OF": ("Member of", "Members"),
+    "USES_MANAGED_IDENTITY": ("Runs as", "Used by resources"),
     "CONTAINS": ("Contains", "Contained in"),
     "HAS_AD_RIGHT": ("Rights on objects", "Principals with rights"),
     "HAS_INHERITABLE_AD_RIGHT": ("Rights on everything below", "Principals with rights on what is below"),
@@ -51,6 +77,11 @@ RELATION_LABELS = {
     "CAN_READ_PASSWORD": ("Can read password of", "Can read this password"),
     "HAS_SID_HISTORY": ("Former identities", "Carried as a former identity by"),
     "PUBLISHED_BY": ("Issued by", "Published templates"),
+    "HAS_POLICY": ("Policies", "Attached to"),
+    "HAS_PERMISSIONS_BOUNDARY": ("Permissions boundary", "Limits"),
+    "TRUSTS_PRINCIPAL": ("Can be used by", "Named by roles"),
+    "ALLOWS_PRINCIPAL": ("Named in its own policy", "Named by resources"),
+    "ENCRYPTED_BY": ("Encryption key", "Encrypts"),
 }
 
 
@@ -102,10 +133,10 @@ def reference(raw):
         "kind": kind,
         "id": id,
         "name": str(name),
-        "type_label": DIRECTORY_TYPES.get(props.get("object_type"), SPECS[kind][2]) if kind == "directory" else SPECS[kind][2],
+        "type_label": {"directory": DIRECTORY_TYPES, "aws": AWS_TYPES, "azure_devops": ADO_TYPES}.get(kind, {}).get(props.get("object_type"), SPECS[kind][2]),
         "platform_id": props.get("source_platform_id"),
         "risk_level": props.get("risk_level"),
-        "subtitle": props.get("user_principal_name") or props.get("app_id") or props.get("permission_type") or id,
+        "subtitle": props.get("user_principal_name") or props.get("app_id") or props.get("permission_type") or props.get("arn") or id,
         "properties": props,
         "element_id": raw.get("element_id"),
         "labels": labels,
@@ -138,59 +169,20 @@ def locate(neo, kind, id, platform_id=None):
 
 
 def assessed_page(neo, entity, offset, limit, search, relation):
+    from app.services.graph import reach
+    from app.services.graph.catalog import Filters
+
     outgoing = relation == "CONTROLS"
-    app, identity = ("other","n") if outgoing else ("n","other")
-    # Azure access follows the assignments themselves: from an identity (and its groups)
-    # to the scopes it was granted, or from an object up to everyone granted access.
-    # The DISTINCT steps make Neo4j start at the identity. Without them it may scan every
-    # assignment and policy first, which takes minutes.
-    azure = """MATCH (n)-[:MEMBER_OF*0..6]->(g) WITH DISTINCT g MATCH (g)-[:HAS_AZURE_ASSIGNMENT]->(x)
-            WITH DISTINCT x MATCH (x)-[:GRANTS_ROLE]->(role), (x)-[:AT_SCOPE]->(other)
-            WHERE size(role.capabilities)>0""" if outgoing else """MATCH (n:AzureObject)<-[:CONTAINS*0..10]-()<-[:AT_SCOPE]-(x:AzureRoleAssignment)-[:GRANTS_ROLE]->(role)
-            WHERE size(role.capabilities)>0 MATCH (other)-[:HAS_AZURE_ASSIGNMENT]->(x)"""
-    policy = """MATCH (n)-[:MEMBER_OF*0..6]->(g) WITH DISTINCT g MATCH (g)<-[:GRANTS_TO]-(x:AzureAccessPolicy)
-            WITH DISTINCT x MATCH (x)<-[:HAS_ACCESS_POLICY]-(other)
-            WHERE other.legacy""" if outgoing else """MATCH (n:AzureKeyVault)-[:HAS_ACCESS_POLICY]->(x)-[:GRANTS_TO]->(other)
-            WHERE n.legacy"""
-    target = "other" if outgoing else "n"
-    status = f"""CASE WHEN {target}.coverage<>'Complete' OR {target}.incomplete THEN 'Stale'
-                   WHEN coalesce(x.eligible,false) OR coalesce(x.conditional,false) THEN 'Potential' ELSE 'Confirmed' END"""
-    azure = f"""{azure}
-            UNWIND role.capabilities AS cap
-            RETURN other,{status} AS confidence,collect(DISTINCT cap) AS capabilities,
-                   {target}.collected_at AS collected,'Azure authorization' AS reason
-            UNION ALL
-            WITH n
-            {policy}
-            UNWIND x.capabilities AS cap
-            RETURN other,{status} AS confidence,collect(DISTINCT cap) AS capabilities,
-                   {target}.collected_at AS collected,'Vault access policy' AS reason"""
-    prefix = f"""
-        MATCH (n) WHERE elementId(n)=$eid
-        CALL {{
-            WITH n
-            MATCH ({app}:EntraIDAppRegistration)<-[:HAS_REGISTRATION]-(:Persona)-[r:OWNED_BY]->({identity})
-            WHERE {app}.source_platform_id={identity}.source_platform_id
-            AND (r.application_object_id IS NULL OR r.application_object_id={app}.application_object_id)
-            RETURN other,coalesce(r.confidence,'Unknown') AS confidence,
-                   r.capabilities AS capabilities,r.collected_at AS collected,'Application ownership' AS reason
-            UNION ALL
-            WITH n
-            {azure}
-        }}
-        WITH * WHERE $search='' OR toLower(coalesce(other.display_name,other.name,'')) CONTAINS $search
-    """
-    params = dict(eid=entity["element_id"],search=search.strip().lower(),offset=offset,limit=limit)
-    total = neo.execute_query(prefix+" RETURN count(*) AS total",params)[0]["total"]
-    rows = neo.execute_query(prefix+f"""
-        RETURN {project('other')} AS node,confidence,capabilities,collected,reason
-        ORDER BY confidence,elementId(other) SKIP $offset LIMIT $limit""",params)
-    items = []
-    for row in rows:
-        other = reference(row.pop("node"))
-        items.append(dict(entity=other,relation=relation,outgoing=outgoing,
-                          label=row["reason"]+" · "+row["confidence"],properties=serial(row)))
-    return dict(items=items,total=total,offset=offset,limit=limit)
+    result = reach.query(neo, entity["element_id"], outgoing, Filters(family="Control"))
+    page = result.page(search, offset, limit)
+    for item in page["items"]:
+        proofs = item["evidence"]
+        confidence = next(c for c in ("Confirmed", "Potential", "Unknown")
+                          if any(p["certainty"] == c for p in proofs))
+        item.update(relation=relation, outgoing=outgoing,
+                    properties=dict(confidence=confidence, capabilities=[item["relationship_kind"]],
+                                    reason=item["label"], evidence=proofs))
+    return page
 
 
 def relationship_page(neo, entity, offset=0, limit=50, search="", relation=""):
@@ -429,7 +421,14 @@ def entity_details(neo, kind, id, platform_id=None):
         entity["properties"]["risk_score"] = {"none": 0, "low": 15, "medium": 40, "high": 65, "critical": 100}.get(
             level
         )
+    from app.services.graph.catalog import catalog
+
+    providers = catalog().providers.values()
     return {
+        "reach": {
+            "outgoing": kind in ("personas", "apps") or any(p.supports(entity, True) for p in providers),
+            "incoming": any(p.supports(entity, False) for p in providers),
+        },
         "entity": entity,
         "choices": [],
         "findings": parsed,

@@ -67,6 +67,17 @@ def matches(blocks, op, data):
     )
 
 
+def deny_applies(deny, members, target):
+    """The caller selects denies on the target and its ancestor scopes."""
+    if deny.get("doNotApplyToChildScopes") and deny["scope"].lower() != target:
+        return False
+
+    def ids(key):
+        return {p["id"].lower() for p in deny.get(key) or []}
+
+    return bool(ids("principals") & (members | {ALL}) and not ids("excludePrincipals") & members)
+
+
 def resolve(
     principal,
     groups,
@@ -155,20 +166,8 @@ def resolve(
                             }
                         )
             for d in denies:
-                scope = d["scope"].lower()
-                if scope not in scopes or (
-                    d.get("doNotApplyToChildScopes") and scope != scopes[-1]
-                ):
-                    continue
-
-                def ids(key, d=d):
-                    return {p["id"].lower() for p in d.get(key, [])}
-
-                if (
-                    ids("principals") & (set(membership) | {ALL})
-                    and not ids("excludePrincipals") & set(membership)
-                    and permits(d, op, data)
-                ):
+                if (d["scope"].lower() in scopes and deny_applies(d, set(membership), scopes[-1])
+                        and permits(d, op, data)):
                     blocked.append(d["id"])
             status = "Unknown"
             if blocked:

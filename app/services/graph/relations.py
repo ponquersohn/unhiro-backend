@@ -6,11 +6,12 @@ do, drawn to the right; ``exposure`` = who controls, inherits or acts as the
 anchor, drawn to the left), the sentence an edge reads as (start → end), and the
 bucket label shown from either end.
 
-Raw ``OWNED_BY`` and Azure ``AZURE_ACCESS``/``GRANTS_TO`` are hidden: they surface
-as the derived, explained ``CONTROLS`` relation instead (see ``explore.controls``).
+Access edges come from the registered providers. Explicit family filters can
+reveal the underlying scope, grant and ownership relationships.
 """
 
 from dataclasses import dataclass
+from .catalog import ACCESS_LABELS, REVERSE, catalog
 from typing import Optional
 
 from app.integrations.entraid.services.entity_details import RELATION_LABELS
@@ -22,7 +23,7 @@ CONTROLS = "CONTROLS"
 
 # Never drawn: bookkeeping, generic scoping, or superseded by CONTROLS.
 HIDDEN = {
-    "CONTAINS", "HAS_FINDING", "OBSERVED", "AZURE_ACCESS", "GRANTS_TO", "OWNED_BY",
+    "ADO_PREVIOUS", "CONTAINS", "HAS_FINDING", "OBSERVED", "AZURE_ACCESS", "GRANTS_TO", "OWNED_BY",
 }
 
 # The identity card (Persona + accounts + registration) is drawn as one compound
@@ -59,12 +60,19 @@ SENTENCES = {
     "CAN_READ_PASSWORD": "can read password of",
     "HAS_SID_HISTORY": "also acts as",
     "PUBLISHED_BY": "issued by",
+    "HAS_POLICY": "has policy",
+    "HAS_PERMISSIONS_BOUNDARY": "limited by",
+    "TRUSTS_PRINCIPAL": "can be used by",
+    "ALLOWS_PRINCIPAL": "lets in",
+    "ENCRYPTED_BY": "encrypted by",
     CONTROLS: "controls",
+    **{kind: labels[0].lower() for kind, labels in ACCESS_LABELS.items()},
 }
 
 # Bucket labels (from the start node, from the end node) beyond RELATION_LABELS.
 EXTRA_LABELS = {
     CONTROLS: ("Controls", "Controlled by"),
+    **ACCESS_LABELS,
     "HAS_AZURE_ASSIGNMENT": ("Azure role assignments", "Assigned principals"),
     "GRANTS_ROLE": ("Role definition", "Assignments"),
     "AT_SCOPE": ("Scope", "Assignments at scope"),
@@ -77,6 +85,10 @@ EXTRA_LABELS = {
 SIDE_OVERRIDES = {
     ("HAS_CREDENTIAL", True): EXPOSURE,   # credentials are ways in
     ("HAS_CREDENTIAL", False): ACCESS,
+    ("TRUSTS_PRINCIPAL", True): EXPOSURE,   # who may become the role
+    ("TRUSTS_PRINCIPAL", False): ACCESS,
+    ("ALLOWS_PRINCIPAL", True): EXPOSURE,   # whom the resource's own policy lets in
+    ("ALLOWS_PRINCIPAL", False): ACCESS,
     ("DEFINED_BY", False): ACCESS,        # an API's exposed permissions
 }
 
@@ -102,15 +114,19 @@ def visible_relation(relation: str) -> bool:
 
 
 def side(relation: str, outgoing: bool) -> str:
-    return SIDE_OVERRIDES.get((relation, outgoing), ACCESS if outgoing else EXPOSURE)
+    return SIDE_OVERRIDES.get((relation, outgoing), ACCESS if outgoing ^ (relation in REVERSE) else EXPOSURE)
 
 
 def sentence(relation: str) -> str:
-    return SENTENCES.get(relation, relation.replace("_", " ").lower())
+    kind = catalog().describe(relation).get("relationship_kind")
+    return SENTENCES.get(relation, SENTENCES.get(kind, relation.replace("_", " ").lower()))
 
 
 def label(relation: str, outgoing: bool) -> str:
     labels: Optional[tuple] = EXTRA_LABELS.get(relation) or RELATION_LABELS.get(relation)
+    if not labels:
+        shared = catalog().describe(relation).get("relationship_kind")
+        labels = EXTRA_LABELS.get(shared) or RELATION_LABELS.get(shared)
     if not labels:
         text = relation.replace("_", " ").capitalize()
         return text if outgoing else f"{text} (incoming)"

@@ -49,6 +49,12 @@ class SystemPlatform(AuditableSchema):
 class SystemDefinition(PlatformDefinition):
     """System platform definition - empty platform for system operations."""
 
+    relationship_labels = ("Persona",)
+    relationships = {
+        "HAS_IDENTITY": "HAS_ACCOUNT",
+        "HAS_FINDING": "HAS_FINDING",
+    }
+
     platform_type: str = "system"
     display_name: str = "System"
     version: str = "1.0.0"

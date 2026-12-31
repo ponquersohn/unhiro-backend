@@ -27,6 +27,7 @@ logger = logging.getLogger(__name__)
 # Maps (platform_type, entity_type) → (neo4j_label, id_property)
 # Values come from this trusted dict, never from user input.
 ENTITY_CONFIG: Dict[Tuple[Optional[str], str], Tuple[str, str]] = {
+    ("azure_devops", "object"): ("ADOObject", "uid"),
     ("azure", "resource"): ("AzureObject", "uid"),
     ("azure", "identity"): ("Identity|EntraIDGroup", "object_id"),
     ("azure", "app_registration"): ("EntraIDAppRegistration", "application_object_id"),
@@ -36,6 +37,13 @@ ENTITY_CONFIG: Dict[Tuple[Optional[str], str], Tuple[str, str]] = {
     ("active_directory", "group"): ("ADGroup", "object_id"),
     ("active_directory", "domain"): ("ADDomain", "object_id"),
     ("active_directory", "certificate_template"): ("ADCertificateTemplate", "object_id"),
+    ("aws", "object"): ("AWSObject", "object_id"),
+    ("aws", "account"): ("AWSAccount", "object_id"),
+    ("aws", "user"): ("AWSIAMUser", "object_id"),
+    ("aws", "role"): ("AWSIAMRole", "object_id"),
+    ("aws", "access_key"): ("AWSAccessKey", "object_id"),
+    ("aws", "resource"): ("AWSResource", "object_id"),
+    ("aws", "secret"): ("AWSSecret", "object_id"),
     (None, "persona"): ("Persona", "id"),
     (None, "principal"): ("Persona", "id"),  # legacy alias
     (None, "identity"): ("Persona", "id"),  # legacy alias
@@ -510,9 +518,12 @@ class RiskEngine:
             WHERE coalesce(f.run_id,'') <> $run AND (NOT f.rule_id IN $enabled OR
               (f.rule_id IN $stage_ids AND
               (NOT $partial OR f.origins IS NOT NULL OR e:Persona)))
-            WITH f, f.rule_id IN $enabled AND f.risk_category <> 'inherited' AND f.origins IS NOT NULL AND EXISTS {
-              MATCH (s:AzureSubscription) WHERE s.source_platform_id IN f.origins AND s.coverage <> 'Complete'
-            } AS stale
+            WITH f, f.rule_id IN $enabled AND f.risk_category <> 'inherited' AND (
+              (e:ADOObject AND e.coverage IN ['Stale','Partial']) OR
+              (f.origins IS NOT NULL AND EXISTS {
+                MATCH (s:AzureSubscription) WHERE s.source_platform_id IN f.origins AND s.coverage <> 'Complete'
+              })
+            ) AS stale
             FOREACH (i IN CASE WHEN stale THEN [1] ELSE [] END | SET f.coverage='Stale')
             FOREACH (i IN CASE WHEN stale THEN [] ELSE [1] END | DETACH DELETE f)
             RETURN count(CASE WHEN NOT stale THEN 1 END) AS removed

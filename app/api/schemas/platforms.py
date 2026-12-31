@@ -17,12 +17,18 @@ from pydantic import BaseModel, Field, model_validator
 # =============================================================================
 
 from app.integrations.active_directory.definition import ActiveDirectoryConfig, ActiveDirectoryPlatform
+from app.integrations.anthropic.definition import AnthropicConfig, AnthropicPlatform
+from app.integrations.aws.definition import AWSConfig, AWSPlatform
+from app.integrations.azure_devops.definition import DevOpsConfig, DevOpsPlatform
 from app.integrations.azure.definition import AzureConfig, AzurePlatform
 from app.integrations.cyera.definition import CyeraConfig, CyeraPlatform
 
 AnyPlatform = Union[
     ActiveDirectoryPlatform,
+    AWSPlatform,
+    AnthropicPlatform,
     AzurePlatform,
+    DevOpsPlatform,
     CyeraPlatform,
     EntraIDPlatform,
     SystemPlatform,
@@ -146,6 +152,11 @@ class SystemPlatformRequest(BasePlatformRequest):
 
 
 # Union type for accepting any platform request
+class DevOpsRequest(BasePlatformRequest):
+    platform_type: Literal["azure_devops"] = "azure_devops"
+    config: DevOpsConfig
+
+
 class AzureRequest(BasePlatformRequest):
     platform_type: Literal["azure"] = "azure"
     config: AzureConfig
@@ -169,9 +180,19 @@ class ActiveDirectoryRequest(BasePlatformRequest):
     config: ActiveDirectoryConfig
 
 
+class AWSRequest(BasePlatformRequest):
+    platform_type: Literal["aws"] = "aws"
+    config: AWSConfig = Field(default_factory=AWSConfig)
+
+
+class AnthropicRequest(BasePlatformRequest):
+    platform_type: Literal["anthropic"] = "anthropic"
+    config: AnthropicConfig
+
+
 # The discriminator keeps validation errors to the platform type that was sent.
 AnyPlatformRequest = Annotated[
-    Union[EntraIDPlatformRequest, SystemPlatformRequest, AzureRequest, CyeraRequest, ActiveDirectoryRequest],
+    Union[EntraIDPlatformRequest, SystemPlatformRequest, AzureRequest, DevOpsRequest, AWSRequest, CyeraRequest, ActiveDirectoryRequest, AnthropicRequest],
     Field(discriminator="platform_type"),
 ]
 
@@ -189,7 +210,10 @@ def config_schema(platform_type: str) -> dict:
 # Mapping from platform_type to request class for dynamic instantiation
 AllPlatformRequests = {
     "active_directory": ActiveDirectoryRequest,
+    "aws": AWSRequest,
     "azure": AzureRequest,
+    "azure_devops": DevOpsRequest,
+    "anthropic": AnthropicRequest,
     "cyera": CyeraRequest,
     "entraid": EntraIDPlatformRequest,
     "system": SystemPlatformRequest,

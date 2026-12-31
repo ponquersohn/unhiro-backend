@@ -187,6 +187,33 @@ class TokenCredential(CredentialBase):
         return self.model_copy(update={"token": ""})
 
 
+class AWSAccessKeyCredential(CredentialBase):
+    """An AWS access key, long-lived or temporary."""
+
+    credential_type: Literal["aws_access_key"] = Field("aws_access_key", description="Credential type identifier")
+    access_key_id: Optional[str] = Field(None, description="Access key ID")
+    secret_access_key: Optional[str] = Field(None, description="Secret access key")
+    session_token: Optional[str] = Field(None, description="Session token, for temporary credentials only")
+
+    class Config:
+        from_attributes = True
+
+    def convert_to_db(self) -> tuple[Dict[str, Any], Dict[str, Any]]:
+        """Convert credential to (public, secret) dict pair for database storage."""
+        return {"access_key_id": self.access_key_id}, {
+            "secret_access_key": self.secret_access_key, "session_token": self.session_token}
+
+    def convert_from_db(self, public: Dict[str, Any], secret: Dict[str, Any]) -> None:
+        """Create credential from (public, secret) dict pair from database."""
+        self.access_key_id = public.get("access_key_id")
+        self.secret_access_key = secret.get("secret_access_key")
+        self.session_token = secret.get("session_token")
+
+    def without_secrets(self) -> "AWSAccessKeyCredential":
+        """Return a copy with secret fields removed."""
+        return self.model_copy(update={"secret_access_key": "", "session_token": ""})
+
+
 AnyCredential = Union[
     AppRegistrationCredential,
     ManagedIdentityCredential,
@@ -195,6 +222,7 @@ AnyCredential = Union[
     UsernamePasswordCredential,
     CertificateCredential,
     TokenCredential,
+    AWSAccessKeyCredential,
 ]
 
 AllCredentials = {cls(name="dummy").credential_type: cls for cls in get_args(AnyCredential)}

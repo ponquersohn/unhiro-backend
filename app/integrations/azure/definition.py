@@ -55,6 +55,21 @@ class AzurePlatform(AuditableSchema):
 
 
 class AzureDefinition(PlatformDefinition):
+    relationship_labels = ("AzureObject",)
+    relationships = {
+        "AZURE_CLUSTER_ADMIN": "HAS_GRANT",
+        "CONTAINS": "CONTAINS",
+        "HAS_AZURE_ASSIGNMENT": "HAS_GRANT",
+        "GRANTS_ROLE": "GRANTS_ROLE",
+        "AT_SCOPE": "SCOPED_TO",
+        "DENIES_AT": "DENIES_AT",
+        "HAS_ACCESS_POLICY": "HAS_POLICY",
+        "GRANTS_TO": "HAS_GRANT",
+        "USES_MANAGED_IDENTITY": "RUNS_AS",
+        "OBSERVED": "OBSERVED_IN",
+    }
+    reach_provider = "app.integrations.azure.reach"
+
     @classmethod
     def security(cls):
         from app.security.registry import integration

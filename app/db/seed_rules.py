@@ -551,6 +551,10 @@ from app.integrations.azure.rules import RULES as AZURE_RULES
 
 BUILTIN_RULES.extend(AZURE_RULES)
 
+from app.integrations.azure_devops.rules import RULES as DEVOPS_RULES
+
+BUILTIN_RULES.extend(DEVOPS_RULES)
+
 
 from app.db.control_rules import control_rules
 
@@ -578,6 +582,10 @@ BUILTIN_RULES.extend(control_rules())
 from app.integrations.active_directory.rules import RULES as ACTIVE_DIRECTORY_RULES
 
 BUILTIN_RULES.extend(ACTIVE_DIRECTORY_RULES)
+
+from app.integrations.aws.rules import RULES as AWS_RULES
+
+BUILTIN_RULES.extend(AWS_RULES)
 
 
 SEEDS = {rule["name"]: rule for rule in BUILTIN_RULES}

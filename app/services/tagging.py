@@ -30,8 +30,10 @@ KINDS: Dict[str, Tuple[str, str, bool]] = {
     "groups": ("EntraIDGroup", "object_id", True),
     "service-principals": ("EntraIDServicePrincipal", "object_id", True),
     "apps": ("EntraIDAppRegistration", "app_id", True),
+    "azure_devops": ("ADOObject", "uid", True),
     "azure": ("AzureObject", "uid", True),
     "directory": ("ADObject", "object_id", True),
+    "aws": ("AWSObject", "object_id", True),
     "personas": ("Persona", "id", False),
 }
 KIND_NAMES = {
@@ -39,8 +41,10 @@ KIND_NAMES = {
     "groups": "Entra groups",
     "service-principals": "Service principals",
     "apps": "App registrations",
+    "azure_devops": "Azure DevOps objects",
     "azure": "Azure resources",
     "directory": "Active Directory objects",
+    "aws": "AWS objects",
     "personas": "Identities",
 }
 PROPS = ("unhiro_tags", "unhiro_tags_manual", "unhiro_tags_by", "unhiro_tags_stamp")

@@ -78,6 +78,26 @@ class EntraIDPlatform(AuditableSchema):
 class EntraIdDefinition(PlatformDefinition):
     """Azure EntraID platform definition."""
 
+    relationship_labels = ("EntraIDTenant", "EntraIDUser", "EntraIDGroup", "EntraIDServicePrincipal", "EntraIDAppRegistration", "EntraIDDelegatedGrant")
+    relationships = {
+        "CONTAINS": "CONTAINS",
+        "HAS_REGISTRATION": "HAS_DEFINITION",
+        "REALIZES": "INSTANCE_OF",
+        "MEMBER_OF": "MEMBER_OF",
+        "OWNED_BY": "OWNS",
+        "HAS_CREDENTIAL": "HAS_CREDENTIAL",
+        "REQUESTS_PERMISSION": "REQUESTS_PERMISSION",
+        "GRANTED_APP_ROLE": "GRANTED_PERMISSION",
+        "GRANTED_SCOPE": "GRANTED_PERMISSION",
+        "HAS_DELEGATED_GRANT": "HAS_GRANT",
+        "FOR_USER": "AUTHORIZED_BY",
+        "GRANTS_SCOPE": "GRANTS_PERMISSION",
+        "TO_RESOURCE": "TARGETS",
+        "HAS_DIRECTORY_ROLE": "HAS_GRANT",
+        "DEFINED_BY": "PERMISSION_DEFINED_BY",
+    }
+    reach_provider = "app.integrations.entraid.reach"
+
     @classmethod
     def security(cls):
         from app.security.registry import integration

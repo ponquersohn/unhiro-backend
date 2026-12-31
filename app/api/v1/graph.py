@@ -14,6 +14,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from app.db.neo4j import get_neo4j
 from app.services.graph import explore
 
+from app.services.graph.catalog import Filters
+
 router = APIRouter()
 
 
@@ -30,9 +32,10 @@ def graph_expand(
     node: str = Query(..., max_length=200, description="elementId of the node to expand"),
     relation: Optional[str] = Query(None, max_length=100),
     outgoing: Optional[bool] = None,
+    filters: Filters = Depends(),
     neo=Depends(get_neo4j),
 ):
-    result = explore.expand(neo, node, relation, outgoing)
+    result = explore.expand(neo, node, relation, outgoing, filters)
     if result.pop("missing", False):
         raise HTTPException(404, "This object is no longer in the graph.")
     return result
@@ -48,6 +51,7 @@ def graph_group(
     offset: int = Query(0, ge=0),
     limit: int = Query(25, ge=1, le=100),
     search: str = Query("", max_length=200),
+    filters: Filters = Depends(),
     neo=Depends(get_neo4j),
 ):
-    return explore.group_page(neo, anchor, relation, outgoing, kind, key, offset, limit, search)
+    return explore.group_page(neo, anchor, relation, outgoing, kind, key, offset, limit, search, filters)

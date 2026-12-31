@@ -8,8 +8,8 @@ group. A grant counts only where the resource honours it, for example account ke
 on storage accounts that accept them.
 
 Everything is computed once from the graph and kept until the graph changes, so the
-reports, the path panel and the CSV exports always agree. Deny assignments are not
-subtracted.
+reports, the path panel and the CSV exports always agree. The vault and storage reports share the Azure reach evaluator.
+The AKS report retains its cluster-specific settings model.
 """
 import json
 import threading
@@ -88,29 +88,35 @@ RESOURCES = """
 MATCH (v:AzureResource) WHERE toLower(v.type) IN $types
 AND coalesce(v.coverage, '') <> 'Unavailable' AND NOT coalesce(v.incomplete, false)
 OPTIONAL MATCH (s)-[:CONTAINS*1..10]->(v)
-WHERE s:AzureManagementGroup OR s:AzureSubscription OR s:AzureResourceGroup
 WITH v, collect(DISTINCT elementId(s)) AS scopes
 RETURN elementId(v) AS id, toLower(v.type) AS type, v.name AS name, v.arm_id AS arm_id, scopes, coalesce(v.legacy, false) AS legacy,
        v:AzureKeyVault AS vault, coalesce(v.settings_known, false) AS settings_known,
        v.local_accounts AS local_accounts, v.entra AS entra, v.azure_rbac AS azure_rbac,
-       v.admin_principals AS admin_principals, v.shared_key AS shared_key, v.public_blobs AS public_blobs"""
+       v.admin_principals AS admin_principals, v.shared_key AS shared_key, v.public_blobs AS public_blobs,
+       v.source_platform_id AS platform, v.uid AS uid, v.authorization_complete AS authorization_complete,
+       v.rbac AS rbac, v.vault_current AS vault_current,
+       [(v)<-[:CONTAINS*0..10]-()<-[:DENIES_AT]-(d) | d.detail] AS denies"""
 ROLES = """
 MATCH (r:AzureRoleDefinition)
-RETURN elementId(r) AS id, r.name AS name, r.capabilities AS capabilities, r.detail AS detail"""
+RETURN elementId(r) AS id, r.arm_id AS arm_id, r.name AS name, r.capabilities AS capabilities, r.detail AS detail"""
 # One row per role, scope and status, with everyone holding it: far fewer rows to decode.
 GRANTS = """
 MATCH (r:AzureRoleDefinition) WHERE elementId(r) IN $roles
 MATCH (r)<-[:GRANTS_ROLE]-(a:AzureRoleAssignment)-[:AT_SCOPE]->(s)
 WHERE s:AzureManagementGroup OR s:AzureSubscription OR s:AzureResourceGroup
    OR any(t IN $types WHERE s.arm_id CONTAINS t)
-MATCH (h)-[:HAS_AZURE_ASSIGNMENT]->(a)
+WITH r, a, s WHERE coalesce(s.coverage, '') <> 'Unavailable'
+OPTIONAL MATCH (h)-[:HAS_AZURE_ASSIGNMENT]->(a)
 WITH r, s, CASE WHEN coalesce(a.eligible, false) THEN 'eligible'
                 WHEN coalesce(a.conditional, false) THEN 'conditional' ELSE 'active' END AS status,
-     collect(DISTINCT elementId(h)) AS holders
-RETURN elementId(r) AS role, elementId(s) AS scope,
+     collect(DISTINCT elementId(h)) AS holders,
+     collect(DISTINCT [elementId(h), a.arm_id, a.principal, a.scope]) AS assignments
+RETURN elementId(r) AS role, elementId(s) AS scope, assignments,
        coalesce(s.display_name, s.name, s.arm_id) AS scope_name, s.arm_id AS scope_arm_id,
        CASE WHEN s:AzureManagementGroup THEN 'management group' WHEN s:AzureSubscription THEN 'subscription'
-            WHEN s:AzureResourceGroup THEN 'resource group' END AS scope_kind, status, holders"""
+            WHEN s:AzureResourceGroup THEN 'resource group' END AS scope_kind, status, holders,
+       s.source_platform_id AS platform, CASE WHEN s:AzureSubscription OR s:AzureManagementGroup OR s:AzureResourceGroup
+       THEN [] ELSE [(s)<-[:CONTAINS*0..5]-()<-[:DENIES_AT]-(d) | d.detail] END AS denies"""
 MEMBERS = """
 UNWIND $groups AS gid
 MATCH (g) WHERE elementId(g) = gid
@@ -120,13 +126,19 @@ RETURN elementId(m) AS member, gid AS grp, min(length(path)) AS depth"""
 NODES = """
 UNWIND $ids AS id
 MATCH (n) WHERE elementId(n) = id
-RETURN id, labels(n) AS labels, coalesce(n.display_name, n.user_principal_name, n.app_id, n.object_id) AS name,
+RETURN id, labels(n) AS labels, n.source_platform_id AS platform_id, coalesce(n.display_name, n.user_principal_name, n.app_id, n.object_id) AS name,
        n.object_id AS object_id, n.app_id AS app_id, n.user_principal_name AS upn,
        n.service_principal_type AS sp_type, n.user_type AS user_type,
-       head([(p:Persona)-[:HAS_IDENTITY]->(n) | p.id]) AS persona"""
+       head([(p:Persona)-[:HAS_IDENTITY]->(n) | p.id]) AS persona,
+       CASE WHEN size($deny_groups) > 0 THEN [(n)-[:MEMBER_OF*1..6]->(g)
+           WHERE toLower(g.object_id) IN $deny_groups | g.object_id] ELSE [] END AS memberships"""
 
 
 def _kind(node):
+    if "EntraIDGroup" in node["labels"]:
+        return "group"
+    if not node["labels"]:
+        return "unresolved"
     if "EntraIDUser" in node["labels"]:
         return "guest" if (node.get("user_type") or "").lower() == "guest" else "person"
     sp_type = node.get("sp_type") or ""
@@ -177,8 +189,11 @@ class AccessModel:
                         self.paths[member].append((grant, holder_id, depth))
                 else:
                     self.paths[holder_id].append((grant, None, 0))
-        self.principals = [self._summary(p, paths) for p, paths in self.paths.items() if p in nodes]
-        self.principals.sort(key=lambda r: (self.levels.index(r["level"]), -r[spec.total], -r["paths"],
+        self._index_principals()
+
+    def _index_principals(self):
+        self.principals = [self._summary(p, paths) for p, paths in self.paths.items() if p in self.nodes]
+        self.principals.sort(key=lambda r: (self.levels.index(r["level"]), -r[self.spec.total], -r["paths"],
                                             r["name"].lower()))
         self.by_key = {r["key"]: r for r in self.principals}
 
@@ -210,12 +225,13 @@ class AccessModel:
     def _summary(self, principal, paths):
         node, spec = self.nodes[principal], self.spec
         sets = dict.fromkeys(self.levels, 0)
-        active = dict.fromkeys(self.levels, False)
+        # A recorded role can cover zero collected resources at its scope.
+        active = {}
         for grant, _, _ in paths:
             for level, found in grant["reach"].items():
                 sets[level] |= found
-                active[level] |= grant["status"] == "active"
-        level = next(level for level in self.levels if sets[level])
+                active[level] = active.get(level, False) or grant["status"] == "active"
+        level = next(level for level in self.levels if level in active)
         # Widest scope of the strongest access, from active grants when there are any.
         strongest = [g for g, _, _ in paths if level in g["reach"]]
         strongest = [g for g in strongest if g["status"] == "active"] or strongest
@@ -236,7 +252,7 @@ class AccessModel:
             "reach": spec.reach[widest],
             "via": "direct" if vias == {True} else "group" if vias == {False} else "direct and group",
             "status": "active" if active[level] else "eligible only",
-            "can": [lv for lv in self.levels if sets[lv]],
+            "can": [lv for lv in self.levels if lv in active],
             spec.total: everything.bit_count(),
             **{lv.field: sets[name].bit_count() for name, lv in spec.levels.items()},
             "paths": len(paths),
@@ -253,7 +269,7 @@ class AccessModel:
             del exact["kind"]
         rows = []
         for row in self.principals:
-            if services and row["kind"] in PEOPLE or any(row.get(k) != v for k, v in exact.items()):
+            if services and row["kind"] in (*PEOPLE, "group", "unresolved") or any(row.get(k) != v for k, v in exact.items()):
                 continue
             if filters.get("can") and filters["can"] not in row["can"]:
                 continue
@@ -269,6 +285,9 @@ class AccessModel:
             counts[tuple(row[d] for d in dims)] += 1
         return [{**dict(zip(dims, key)), "n": n} for key, n in counts.items()]
 
+    def _evidence(self, path, indices):
+        return {}
+
     def path_rows(self, key, limit=None):
         nodes, reach = self.nodes, self.spec.reach
         result = []
@@ -277,7 +296,8 @@ class AccessModel:
             for found in path["reach"].values():
                 mask |= found
             group = nodes.get(via) if via else None
-            names = sorted(self.resources[i]["name"] or self.resources[i]["arm_id"] or "" for i in _bits(mask))
+            indices = sorted(_bits(mask), key=lambda i: self.resources[i]["name"] or self.resources[i]["arm_id"] or "")
+            names = [self.resources[i]["name"] or self.resources[i]["arm_id"] or "" for i in indices[:limit]]
             result.append({
                 "grant": path["name"],
                 "type": path["name"].lower() if path["scope"] is None else "role assignment",
@@ -291,7 +311,8 @@ class AccessModel:
                 "access": [lv for lv in self.levels if lv in path["reach"]],
                 "capabilities": sorted(path["caps"]),
                 "resources": mask.bit_count(),
-                "resource_names": names if limit is None else names[:limit],
+                "resource_names": names,
+                **self._evidence(path, indices[:limit] if limit is not None else []),
             })
         result.sort(key=lambda r: (self.levels.index(r["access"][0]), reach.index(r["scope_kind"]), -r["resources"]))
         return result
@@ -320,7 +341,8 @@ def spec_grants(spec, names, caps, rows):
 
 def build(neo=None):
     """Every model at once: they share the assignments, groups and accounts."""
-    from .access_specs import SPECS
+    from .access_specs import CLUSTERS, SPECS
+    from .reach_report import ReachReport, deny_ids, report_grants, role_caps
 
     neo = neo or get_neo4j()
     with ThreadPoolExecutor(4) as pool:
@@ -329,20 +351,35 @@ def build(neo=None):
         roles = [{**r, "permissions": json.loads(r["detail"] or "{}").get("permissions") or []}
                  for r in roles.result()]
         names = {r["id"]: r["name"] for r in roles}
-        caps = {spec.slug: {r["id"]: has for r in roles if (has := spec.role_caps(r))} for spec in SPECS}
+        caps = {spec.slug: {r["id"]: has for r in roles if (has := role_caps(spec, r))} for spec in SPECS}
         rows = pool.submit(neo.execute_query, GRANTS, {
             "roles": sorted(set().union(*caps.values())), "types": [f"/providers/{spec.type}/" for spec in SPECS]})
         resources = {spec.slug: [] for spec in SPECS}
         by_type = {spec.type: spec.slug for spec in SPECS}
         for r in found.result():
-            if r["vault"] or r["type"] != "microsoft.keyvault/vaults":  # only vaults with their own details
-                resources[by_type[r["type"]]].append(dict(r))
+            resources[by_type[r["type"]]].append(dict(r))
         own = list(pool.map(
             lambda spec: spec.own_grants(neo, resources[spec.slug]) if spec.own_grants else [], SPECS))
         rows = [dict(r) for r in rows.result()]
-    grants = {spec.slug: [*spec_grants(spec, names, caps[spec.slug], rows), *extra] for spec, extra in zip(SPECS, own)}
+    role_by_id = {r["id"]: r for r in roles}
+    grants = {}
+    for spec, extra in zip(SPECS, own):
+        matched = (spec_grants(spec, names, caps[spec.slug], rows) if spec is CLUSTERS
+                   else report_grants(spec, role_by_id, caps[spec.slug], rows))
+        grants[spec.slug] = [*matched, *extra]
     holders = sorted({h for some in grants.values() for g in some for h in g["holders"]})
-    nodes = {r["id"]: r for r in neo.execute_query(NODES, {"ids": holders})}
+    # Only memberships named by a deny or an exclusion can change a decision.
+    denies = {d for items in resources.values() for r in items for d in r["denies"]}
+    denies.update(d for r in rows for d in r["denies"])
+    named = sorted(deny_ids(denies))
+    deny_groups = [row["id"] for row in neo.execute_query("""
+        MATCH (g:EntraIDGroup) WHERE toLower(g.object_id) IN $named
+        RETURN DISTINCT toLower(g.object_id) AS id""", {"named": named})] if named else []
+
+    def principals(ids):
+        return neo.execute_query(NODES, {"ids": ids, "deny_groups": deny_groups})
+
+    nodes = {r["id"]: r for r in principals(holders)}
     groups = sorted(h for h in holders if h in nodes and "EntraIDGroup" in nodes[h]["labels"])
     members = defaultdict(list)
     for row in neo.execute_query(MEMBERS, {"groups": groups}):
@@ -350,9 +387,10 @@ def build(neo=None):
     extra = sorted({m for rows in members.values() for m, _ in rows} - nodes.keys())
     chunks = [extra[i:i + 5_000] for i in range(0, len(extra), 5_000)]
     with ThreadPoolExecutor(4) as pool:
-        for rows in pool.map(lambda ids: neo.execute_query(NODES, {"ids": ids}), chunks):
+        for rows in pool.map(principals, chunks):
             nodes.update({r["id"]: r for r in rows})
-    return {spec.slug: AccessModel(spec, resources[spec.slug], grants[spec.slug], members, nodes) for spec in SPECS}
+    return {spec.slug: (AccessModel if spec is CLUSTERS else ReachReport)(
+        spec, resources[spec.slug], grants[spec.slug], members, nodes) for spec in SPECS}
 
 
 _cache = {"models": None, "version": None, "at": 0.0, "building": False}

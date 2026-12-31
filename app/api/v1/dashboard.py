@@ -20,7 +20,7 @@ class PersonasByTypeRow(BaseModel):
 
 
 # Generic/mixin/scope labels that are never the "type" we group by.
-_GENERIC_LABELS = "['Persona', 'Identity', 'RiskObject', 'RiskFinding', 'Credential', 'Scope', 'CloudAccount']"
+_GENERIC_LABELS = "['Persona', 'Identity', 'RiskObject', 'RiskFinding', 'Credential', 'Scope', 'CloudAccount', 'AWSObject', 'AWSResource', 'ADOObject']"
 
 IDENTITIES_BY_PLATFORM_QUERY = f"""
 MATCH (i:Persona)-[:HAS_IDENTITY]->(p)
